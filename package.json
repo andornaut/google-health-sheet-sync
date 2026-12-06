@@ -33,7 +33,7 @@
     "typescript": "^7.0.2"
   },
   "overrides": {
-    "markdownlint-cli2@0.24.0": {
+    "markdownlint-cli2@0.24.2": {
       "markdownlint": "0.42.1",
       "katex": "0.19.1"
     },
