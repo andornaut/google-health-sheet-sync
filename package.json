@@ -14,6 +14,7 @@
     "open": "clasp open-script",
     "test": "node test/run.js",
     "lint": "prettier --check . && eslint --max-warnings 0 . && tsc --noEmit -p jsconfig.json",
+    "lint:markdown": "markdownlint-cli2",
     "format": "prettier --write . && eslint --fix .",
     "mutate": "node test/mutate.js"
   },

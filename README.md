@@ -169,7 +169,7 @@ Run **Sync ▸ Run setup** after editing timing constants.
 - **Run tests locally**: `npm test` (both Node.js suites in a container, simulating Apps Script globals).
 - **Run tests in Apps Script**: **Sync ▸ Run tests**, which runs both suites and reports one summary. Run a suite on its own (`runParserTests` / `runSyncTests` from the editor) for its full PASS list.
 - **Lint**: `npm run lint` (Prettier, ESLint, and the TypeScript check). `npm run format` applies the Prettier and ESLint fixes.
-- **Lint markdown style**: `npx markdownlint-cli2` (also included in `make check`), using `.markdownlint-cli2.yaml`.
+- **Lint markdown style**: `npm run lint:markdown` (also included in `make check`), using `.markdownlint-cli2.yaml`.
 - **Mutation-check the suite**: `npm run mutate` (each catalogued mutation must make `npm test` fail).
 - **Deploy / pull**: `npm run deploy` (clasp push) / `npm run pull`.
 
