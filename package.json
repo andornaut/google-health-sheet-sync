@@ -18,7 +18,7 @@
     "mutate": "node test/mutate.js"
   },
   "devDependencies": {
-    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v0.46.0/coordination-kit-0.46.0.tgz",
+    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v0.47.0/coordination-kit-0.47.0.tgz",
     "@eslint/js": "^10.0.1",
     "@google/clasp": "^3.4.1",
     "@types/google-apps-script": "^2.0.19",
