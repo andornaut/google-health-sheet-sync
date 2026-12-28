@@ -256,34 +256,58 @@ function groupTiming_(unattributedPrior, row, group) {
   );
 }
 
+// The target that a group timed at `interval` has to join, or null when it gets
+// its own datapoint. A group outside every session joins the target it overlaps
+// most; a session group joins only one with the same interval, since each
+// workout keeps its own times. Pure.
+function targetToJoin_(targets, interval, isSessionGroup) {
+  let best = null;
+  let bestOverlapMs = 0;
+  targets.forEach((t) => {
+    const startMs = Math.max(t.interval.startUtcMs, interval.startUtcMs);
+    const endMs = Math.min(t.interval.endUtcMs, interval.endUtcMs);
+    const isSameInterval =
+      t.interval.startUtcMs === interval.startUtcMs &&
+      t.interval.endUtcMs === interval.endUtcMs;
+    if (
+      endMs - startMs > bestOverlapMs &&
+      (isSameInterval || !isSessionGroup)
+    ) {
+      best = t;
+      bestOverlapMs = endMs - startMs;
+    }
+  });
+  return best;
+}
+
 // The datapoints the row's exercise groups should produce, each with its
-// interval and notes. Groups landing on the SAME interval are merged into one:
-// POSTing a second datapoint with an identical (client, recordingMethod,
-// exerciseType, interval) returns the existing one and silently discards the
-// new body, notes included.
+// interval and notes. A create that overlaps one of our datapoints can return
+// the existing one and silently discard the new body, notes included, so a
+// group that would overlap another is merged into it (see targetToJoin_).
+// Relies on partitionExercisesBySession_ putting the null-session group last.
 function exerciseTargets_(sessions, priors, row, groups) {
   const unattributedPrior = unattributedPrior_(sessions, row, priors);
-  const byInterval = new Map();
+  const targets = [];
   groups.forEach((g) => {
     const { exercise, exerciseSource } = groupTiming_(
       unattributedPrior,
       row,
       g,
     );
-    const key = `${exercise.startUtcMs}-${exercise.endUtcMs}`;
-    const sameInterval = byInterval.get(key);
-    if (sameInterval) {
-      sameInterval.exercises = sameInterval.exercises.concat(g.exercises);
+    const isSessionGroup = Boolean(g.session);
+    const joined = targetToJoin_(targets, exercise, isSessionGroup);
+    if (joined) {
+      joined.exercises = joined.exercises.concat(g.exercises);
       return;
     }
-    byInterval.set(key, {
+    targets.push({
       exercises: g.exercises,
       interval: exercise,
-      isForeignAligned: Boolean(g.session),
+      isForeignAligned: isSessionGroup,
       source: exerciseSource,
     });
   });
-  return Array.from(byInterval.values()).map((t) => ({
+  return targets.map((t) => ({
     interval: t.interval,
     isForeignAligned: t.isForeignAligned,
     notes: buildNotes(t.interval.endUtcMs - t.interval.startUtcMs, t.exercises),
@@ -319,6 +343,16 @@ function matchTargetsToPriors_(priors, targets) {
   return { keptNames: Array.from(claimed), toCreate };
 }
 
+// The error for a create that returned a datapoint the row already tracks: the
+// API kept that one and discarded the new exercises.
+function discardedCreateError_(name) {
+  const err = new Error(
+    `Health returned the existing datapoint ${name} and discarded the new exercises`,
+  );
+  err.isPermanent = true;
+  return err;
+}
+
 // POST the targets in order, stopping at the first failure. `trackedIds` are the
 // exercise names the row keeps; returns { errors, ids } with the created names
 // appended. Persists after each create, for the reason createRowWeight_ gives.
@@ -335,6 +369,9 @@ function createExercises_(tag, persistIds, trackedIds, targets) {
         t.interval.endOffsetSeconds,
         t.notes,
       );
+      if (ids.indexOf(name) !== -1) {
+        throw discardedCreateError_(name);
+      }
       ids.push(name);
       persistIds(ids);
       console.info(

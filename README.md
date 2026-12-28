@@ -106,8 +106,8 @@ A day is one row. If you record two workouts in the Google Health app and log ex
 
 - An exercise belongs to the workout during which you **first** typed it, within 10 minutes, so correcting a typo during the next workout does not move it. `Exercise Edit Times` holds these timestamps.
 - An exercise without its own timestamp uses the row's first and last exercise edits.
-- Exercises outside every workout share one extra datapoint, timed from their own edits by the rules above.
-- Groups that resolve to the same interval are merged into one datapoint, because the API discards the notes of a second create on the same interval.
+- Exercises outside every workout share one extra datapoint, timed from their own edits by the rules above. If that would overlap a recorded workout, they are added to the workout's datapoint instead, because the API can discard a create that overlaps an existing datapoint.
+- Workouts with the same interval share one datapoint, for the same reason.
 - A workout appears in Health only once you stop it, so the last workout of the day is split off after the next `backstop` run.
 
 ### Clearing cells

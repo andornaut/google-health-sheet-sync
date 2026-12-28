@@ -555,8 +555,8 @@ const MUTATIONS = [
   {
     file: "SyncRow.gs",
     name: "two groups resolving to the same interval both POST instead of merging",
-    find: "    const key = `${exercise.startUtcMs}-${exercise.endUtcMs}`;",
-    replace: "    const key = {};",
+    find: "    if (joined) {",
+    replace: "    if (false) {",
   },
   {
     file: "SyncRow.gs",
@@ -1036,7 +1036,37 @@ const MUTATIONS = [
   {
     file: "SyncRow.gs",
     name: "a group merged into an interval loses its exercises",
-    find: "      sameInterval.exercises = sameInterval.exercises.concat(g.exercises);\n",
+    find: "      joined.exercises = joined.exercises.concat(g.exercises);\n",
+    replace: "",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an unattributed group is merged only on an identical interval",
+    find: "      (isSameInterval || !isSessionGroup)",
+    replace: "      isSameInterval",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "two overlapping workouts are merged",
+    find: "      (isSameInterval || !isSessionGroup)",
+    replace: "      true",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an unattributed group joins the last overlapping target",
+    find: "      bestOverlapMs = endMs - startMs;\n",
+    replace: "",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a create the API discarded counts as synced",
+    find: "      if (ids.indexOf(name) !== -1) {",
+    replace: "      if (false) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a discarded create is retried without failing the pass",
+    find: "  err.isPermanent = true;\n",
     replace: "",
   },
   {

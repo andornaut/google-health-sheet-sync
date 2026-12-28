@@ -635,6 +635,119 @@ function syncRowSessionsTests_({
     ]);
   });
 
+  // Press was started more than FOREIGN_MATCH_BUFFER_MS before W1 and finished
+  // during it, so it belongs to no session but its own window overlaps W1's.
+  // `pressLast` before W1 gives it a window of its own instead.
+  const earlyPressRow = (healthIds, pressLast) => {
+    const row = twoWorkoutRow(healthIds, "");
+    row[TWO_COL["Exercise First Edited At"] - 1] = new Date(
+      Date.UTC(2026, 0, 15, 17, 45, 0),
+    );
+    row[TWO_COL["Exercise Edit Times"] - 1] = JSON.stringify({
+      Bench: { first: "2026-01-15T18:30:00.000Z" },
+      Press: { first: "2026-01-15T17:45:00.000Z", last: pressLast },
+    });
+    return row;
+  };
+  const w1Notes = (parsed) => buildNotes(W1.endUtcMs - W1.startUtcMs, parsed);
+
+  t("an exercise that overlaps a workout joins its datapoint", () => {
+    // The row holds the same id twice, as a discarded create left it.
+    resetGrid([
+      TWO_WORKOUT_HEADERS,
+      earlyPressRow(JSON.stringify([EX_A, EX_A]), "2026-01-15T18:20:00.000Z"),
+    ]);
+    const out = record(
+      {
+        getDataPoint: () =>
+          priorDp(W1.startUtcMs, W1.endUtcMs, w1Notes(BENCH_PARSED)),
+        listStrengthOnDate: () => [W1],
+      },
+      () => syncDirtyRows(0),
+    );
+    eq(out.result.ok, 1);
+    eq(
+      out.calls.filter((c) => c.create),
+      [
+        {
+          create: w1Notes(BENCH_PARSED.concat(PRESS_PARSED)),
+          end: W1.endUtcMs,
+          start: W1.startUtcMs,
+        },
+      ],
+      "one datapoint, on the workout's times, with both exercises",
+    );
+    eq(
+      JSON.parse(SHEET.getRange(2, TWO_COL["Created Health IDs"]).getValue())
+        .length,
+      1,
+      "the repeated id is gone",
+    );
+  });
+
+  t("an exercise finished before a workout keeps its own datapoint", () => {
+    resetGrid([
+      TWO_WORKOUT_HEADERS,
+      earlyPressRow("", "2026-01-15T17:58:00.000Z"),
+    ]);
+    const created = [];
+    withStubs(
+      {
+        createExerciseAt: (startUtcMs, so, endUtcMs, eo, notes) => {
+          created.push(notes);
+          return `users/me/dataTypes/exercise/dataPoints/E${created.length}`;
+        },
+        listStrengthOnDate: () => [W1],
+      },
+      () => syncDirtyRows(0),
+    );
+    eq(created, [
+      w1Notes(BENCH_PARSED),
+      buildNotes(13 * 60 * 1000, PRESS_PARSED),
+    ]);
+  });
+
+  t("targetToJoin_ picks the largest overlap for an unattributed group", () => {
+    const target = (startUtcMs, endUtcMs) => ({
+      interval: { endUtcMs, startUtcMs },
+    });
+    const targets = [target(0, 100), target(110, 200)];
+    const join = (startUtcMs, endUtcMs, isSessionGroup) =>
+      targets.indexOf(
+        targetToJoin_(targets, { endUtcMs, startUtcMs }, isSessionGroup),
+      );
+    eq(join(90, 150, false), 1, "most overlapped");
+    eq(join(50, 120, false), 0, "most overlapped");
+    eq(join(100, 110, false), -1, "touching is not overlapping");
+    eq(join(90, 150, true), -1, "overlapping workouts stay separate");
+    eq(join(110, 200, true), 1, "the same interval cannot hold two");
+  });
+
+  t("a create that returns a tracked datapoint fails the row", () => {
+    resetGrid([TWO_WORKOUT_HEADERS, twoWorkoutRow("", "")]);
+    const out = record(
+      {
+        createExerciseAt: () => EX_A,
+        listStrengthOnDate: () => [W1, W2],
+      },
+      () => syncDirtyRows(0),
+    );
+    ok(
+      out.thrown && out.thrown.indexOf("discarded") !== -1,
+      `threw: ${out.thrown}`,
+    );
+    eq(
+      SHEET.getRange(2, TWO_COL["Exercise Synced At"]).getValue(),
+      "",
+      "stays dirty",
+    );
+    eq(
+      SHEET.getRange(2, TWO_COL["Created Health IDs"]).getValue(),
+      JSON.stringify([EX_A]),
+      "the id is recorded once",
+    );
+  });
+
   const alignedRow = () => [
     JAN15_NOON_EST,
     "",

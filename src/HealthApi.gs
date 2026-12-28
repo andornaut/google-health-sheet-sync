@@ -83,9 +83,11 @@ function isNotFoundError_(err) {
 }
 
 // True when retrying cannot succeed until someone acts: a rejected request, a
-// revoked token or a missing scope.
+// revoked token, a missing scope or a discarded create.
 function isPermanentError_(err) {
-  return Boolean(err && [400, 401, 403].indexOf(err.statusCode) !== -1);
+  return Boolean(
+    err && (err.isPermanent || [400, 401, 403].indexOf(err.statusCode) !== -1),
+  );
 }
 
 // Canonical datapoint resource name, e.g.
