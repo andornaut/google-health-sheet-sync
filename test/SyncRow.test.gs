@@ -142,7 +142,7 @@ function syncRowTests_({
       const wName = "users/me/dataTypes/weight/dataPoints/W1";
       reset([
         [
-          "2026-01-15",
+          JAN15_NOON_EST,
           "186",
           "",
           "SYNC",
@@ -154,6 +154,7 @@ function syncRowTests_({
           "",
         ],
       ]);
+      let patches = 0;
       const r = withStubs(
         Object.assign({}, NO_FOREIGN, {
           getDataPoint: () => ({
@@ -165,11 +166,13 @@ function syncRowTests_({
             },
           }),
           patchWeight: () => {
+            patches++;
             throw new Error("simulated PATCH failure");
           },
         }),
         () => syncDirtyRows(0),
       );
+      eq(patches, 1, "the PATCH was attempted");
       eq(r.ok, 0, "the row did not sync");
       eq(r.errors, 1, "the failure is counted");
       eq(cell("Weight Synced At"), "", "no stamp on a failed PATCH");
