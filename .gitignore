@@ -7,3 +7,6 @@ node_modules/
 AGENTS.md
 CLAUDE.md
 GEMINI.md
+
+# Local state of Coordination Kit.
+/.*-kit/

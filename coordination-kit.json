@@ -1,0 +1,9 @@
+{
+  "projects": {
+    "google-health-sheet-sync": {
+      "path": ".",
+      "short": "google"
+    }
+  },
+  "schema": 4
+}
