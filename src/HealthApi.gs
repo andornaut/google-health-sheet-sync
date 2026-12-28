@@ -82,6 +82,12 @@ function isNotFoundError_(err) {
   return Boolean(err && err.statusCode === 404);
 }
 
+// True when retrying cannot succeed until someone acts: a rejected request, a
+// revoked token or a missing scope.
+function isPermanentError_(err) {
+  return Boolean(err && [400, 401, 403].indexOf(err.statusCode) !== -1);
+}
+
 // Canonical datapoint resource name, e.g.
 //   users/{user}/dataTypes/{type}/dataPoints/{id}
 // Capture group 1 is the data type. No /g flag, so .exec is stateless and the
@@ -111,13 +117,8 @@ function extractDataPointName_(createResponse) {
   return null;
 }
 
-// GET a single datapoint by its full resource name. Used to preserve the
-// prior interval/sampleTime when re-syncing an existing row, so an
-// off-date edit (e.g. correcting an old row's notes today) doesn't shift
-// the Health datapoint's start/sample time to today. Stored names use the
-// numeric user id; we rewrite to `me` for consistency with the rest of
-// the client (matches the literal-`me` requirement already documented for
-// batchDelete).
+// Re-syncing a row reads its datapoint first, so that an off-date edit (e.g.
+// correcting an old row today) keeps the recorded interval or sample time.
 function getDataPoint(name) {
   const url = `${HEALTH_API_BASE}/${toMeName_(name)}`;
   return httpJson_("GET", url);
@@ -158,9 +159,8 @@ function listDataPointsByCivilDate_(dataType, filterMember, date) {
   return points;
 }
 
-// Lists exercise datapoints whose civil start time falls on `date` in the
-// script's time zone, sorted ascending by start time. Used by listStrengthOnDate
-// to discover non-sync-created activities to match against.
+// Lists the exercise datapoints of every type whose civil start time falls on
+// `date` in the script's time zone, sorted ascending by start time.
 function listExercisesOnDate(date) {
   const sessions = listDataPointsByCivilDate_(
     "exercise",
@@ -177,23 +177,34 @@ function listExercisesOnDate(date) {
   return sessions;
 }
 
-// Lists weight datapoints whose civil sample time falls on `date` in the
-// script's time zone, returning the minimal shape orphan reconciliation needs:
-// `{ name, googleWebClientId }` (null googleWebClientId for device / first-party
-// / foreign-app sources, mirroring listStrengthOnDate). Used by
-// reconcileWeightOrphans_ to find untracked weight datapoints created by our
-// own web client.
+// The OAuth web client a listed datapoint is attributed to, or null for device,
+// first-party and in-app-assistant sources, whose `application` is null.
+function webClientIdOf_(dataPoint) {
+  const app = dataPoint.dataSource && dataPoint.dataSource.application;
+  return (app && app.googleWebClientId) || null;
+}
+
+// The web clients that own the datapoints the sheet tracks, as a Set of ids:
+// those carried by any listed candidate named in `trackedNames` (name -> true).
+// Ours are recognised this way rather than from a configured id, so only the
+// client that created what the sheet tracks counts as ours. Pure.
+function ownWebClientIds_(trackedNames, candidates) {
+  return new Set(
+    candidates
+      .filter((c) => c.googleWebClientId && trackedNames[c.name])
+      .map((c) => c.googleWebClientId),
+  );
+}
+
+// Lists the weight datapoints whose civil sample time falls on `date` in the
+// script's time zone, as the `{ name, googleWebClientId }` that orphan
+// reconciliation needs.
 //
-// Filter member: `weight.sample_time.civil_time` (snake_case in AIP-160 filter
-// expressions), matching the documented heart-rate sample filter shape and
-// `listExercisesOnDate`'s civil-time convention. Verified against the live API
-// 2026-06-09 via a Debug.gs probe: this spelling returns 200 (as does the
-// `weight.sample_time.physical_time` RFC3339 form); the bare `weight.sample_time`
-// 400s with INVALID_DATA_POINT_FILTER_DATA_TYPE_MEMBER, matching the heart-rate
-// "member not supported" behavior. The fail-safe still holds if the server ever
-// changes: a 400 makes httpJson_ throw, the caller's per-date try/catch logs a
-// warning and reconciles nothing for that day: a safe no-op (never a wrong
-// deletion), degrading to "weight orphans not collected" rather than data loss.
+// The filter member needs its full leaf: the API rejects the bare
+// `weight.sample_time` with 400 INVALID_DATA_POINT_FILTER_DATA_TYPE_MEMBER
+// (measured 2026-06-09). Should the server ever reject this spelling too,
+// reconcileDataPointOrphans_ catches the throw per date and deletes nothing for
+// that day.
 function listWeightOnDate(date) {
   const out = [];
   const points = listDataPointsByCivilDate_(
@@ -205,53 +216,21 @@ function listWeightOnDate(date) {
     if (!p || !p.name) {
       continue;
     }
-    const app = p.dataSource && p.dataSource.application;
     out.push({
-      googleWebClientId: (app && app.googleWebClientId) || null,
+      googleWebClientId: webClientIdOf_(p),
       name: p.name,
     });
   }
   return out;
 }
 
-function getTzOffsetSeconds_(tz, date) {
-  const offsetStr = Utilities.formatDate(date, tz, "Z");
-  const sign = offsetStr.startsWith("-") ? -1 : 1;
-  const hours = Number(offsetStr.slice(1, 3));
-  const mins = Number(offsetStr.slice(3, 5));
-  return sign * (hours * 3600 + mins * 60);
-}
-
-// One formatDate call instead of six. Caller picks the fields it needs.
-function civilDateParts_(tz, date) {
-  const parts = Utilities.formatDate(date, tz, "yyyy MM dd HH mm ss").split(
-    " ",
+// Whole seconds: the format drops milliseconds.
+function rfc3339_(utcMs) {
+  return Utilities.formatDate(
+    new Date(utcMs),
+    "GMT",
+    "yyyy-MM-dd'T'HH:mm:ss'Z'",
   );
-  return {
-    day: Number(parts[2]),
-    hours: Number(parts[3]),
-    minutes: Number(parts[4]),
-    month: Number(parts[1]),
-    seconds: Number(parts[5]),
-    year: Number(parts[0]),
-  };
-}
-
-// Resolve a local civil time (in script tz) to UTC ms and the offset that
-// actually applies at that instant. The naive "subtract midnight offset"
-// approach is wrong on DST-transition days because the offset at, say, noon
-// differs from the offset at midnight. One re-evaluation pass is sufficient
-// since tz transitions move the offset by at most a couple of hours.
-function localCivilToUtcMs_(tz, year, month, day, hour, minute) {
-  const baseMs = Date.UTC(year, month - 1, day, hour, minute || 0, 0);
-  let offset = getTzOffsetSeconds_(tz, new Date(baseMs));
-  let utcMs = baseMs - offset * 1000;
-  const offset2 = getTzOffsetSeconds_(tz, new Date(utcMs));
-  if (offset2 !== offset) {
-    utcMs = baseMs - offset2 * 1000;
-    offset = offset2;
-  }
-  return { offsetSeconds: offset, utcMs };
 }
 
 function buildIntervalFromUtc_(
@@ -261,92 +240,29 @@ function buildIntervalFromUtc_(
   endOffsetSeconds,
 ) {
   return {
-    endTime: Utilities.formatDate(
-      new Date(endUtcMs),
-      "GMT",
-      "yyyy-MM-dd'T'HH:mm:ss'Z'",
-    ),
+    endTime: rfc3339_(endUtcMs),
     endUtcOffset: `${endOffsetSeconds}s`,
-    startTime: Utilities.formatDate(
-      new Date(startUtcMs),
-      "GMT",
-      "yyyy-MM-dd'T'HH:mm:ss'Z'",
-    ),
+    startTime: rfc3339_(startUtcMs),
     startUtcOffset: `${startOffsetSeconds}s`,
   };
 }
 
 function buildSampleTimeFromUtc_(utcMs, offsetSeconds) {
-  const civil = new Date(utcMs);
-  const p = civilDateParts_(getTz_(), civil);
+  const p = civilDateParts_(getTz_(), new Date(utcMs));
   return {
     civilTime: {
       date: { day: p.day, month: p.month, year: p.year },
       time: { hours: p.hours, minutes: p.minutes, seconds: p.seconds },
     },
-    physicalTime: Utilities.formatDate(
-      civil,
-      "GMT",
-      "yyyy-MM-dd'T'HH:mm:ss'Z'",
-    ),
+    physicalTime: rfc3339_(utcMs),
     utcOffset: `${offsetSeconds}s`,
   };
 }
 
-// Compute synthetic [startUtcMs, endUtcMs] for a row: the noon slot on its
-// date. Used as the fallback when a row has no edit-derived timing (legacy
-// rows, or rows imported in bulk). Date validation guarantees one row per
-// date, so there is never a second row to stagger.
-function syntheticExerciseInterval_(date) {
-  const startHour = SYNTHETIC_START_HOUR;
-  const endHour = startHour + SYNTHETIC_DURATION_HOURS;
-  const tz = getTz_();
-  const p = civilDateParts_(tz, date);
-  const start = localCivilToUtcMs_(tz, p.year, p.month, p.day, startHour, 0);
-  const end = localCivilToUtcMs_(tz, p.year, p.month, p.day, endHour, 0);
-  return {
-    endOffsetSeconds: end.offsetSeconds,
-    endUtcMs: end.utcMs,
-    startOffsetSeconds: start.offsetSeconds,
-    startUtcMs: start.utcMs,
-  };
-}
-
-// The last `days` civil dates in the script time zone, newest first, each as
-// a Date anchored at civil noon. Stepping raw 24h intervals from `now`
-// undercounts across a DST fall-back: the 25-hour day makes two steps land on
-// the same civil date, silently shrinking a lookback by one day. Anchoring at
-// noon first keeps every 24h step inside its intended day (transitions sit
-// around 2am, and no zone shifts noon across midnight).
-function recentCivilDates_(nowMs, days) {
-  const tz = getTz_();
-  const p = civilDateParts_(tz, new Date(nowMs));
-  const noonMs = localCivilToUtcMs_(tz, p.year, p.month, p.day, 12, 0).utcMs;
-  const out = [];
-  for (let i = 0; i < days; i++) {
-    out.push(new Date(noonMs - i * 24 * 60 * 60 * 1000));
-  }
-  return out;
-}
-
-function syntheticWeightSample_(date) {
-  const tz = getTz_();
-  const p = civilDateParts_(tz, date);
-  const sample = localCivilToUtcMs_(tz, p.year, p.month, p.day, 12, 0);
-  return { offsetSeconds: sample.offsetSeconds, utcMs: sample.utcMs };
-}
-
-// List all Strength Training datapoints whose civil start time falls on
-// `date`. Sync-created sessions are NOT filtered out here; the caller
-// (resolveForeignMatches_) is responsible for excluding any name it
-// already accounts for (sync-created or matched to another row).
-// Returned candidates are sorted ascending by startUtcMs.
-//
-// `googleWebClientId` is the OAuth web-client identifier attributed to the
-// datapoint (dataSource.application.googleWebClientId), or null for
-// device/first-party/in-app-assistant sessions (whose `application` is null).
-// reconcileExerciseOrphans_ uses it to tell our own sync-created datapoints
-// apart from foreign ones without trusting a configured client id.
+// Lists the Strength Training datapoints whose civil start time falls on
+// `date`, sorted ascending by startUtcMs. Sync-created sessions are included:
+// the callers tell them apart by name and by `googleWebClientId` (see
+// webClientIdOf_ and ownWebClientIds_).
 function listStrengthOnDate(date) {
   const points = listExercisesOnDate(date);
   const out = [];
@@ -367,11 +283,10 @@ function listStrengthOnDate(date) {
     if (isNaN(pStartMs) || isNaN(pEndMs)) {
       continue;
     }
-    const app = p.dataSource && p.dataSource.application;
     out.push({
       endUtcMs: pEndMs,
       endUtcOffsetSeconds: parseOffsetSeconds_(interval.endUtcOffset),
-      googleWebClientId: (app && app.googleWebClientId) || null,
+      googleWebClientId: webClientIdOf_(p),
       name: p.name,
       startUtcMs: pStartMs,
       startUtcOffsetSeconds: parseOffsetSeconds_(interval.startUtcOffset),
@@ -414,6 +329,20 @@ function parseOffsetSeconds_(raw) {
   return isNaN(n) ? 0 : n;
 }
 
+// The resource name in a create response. A 2xx without a parseable one leaves
+// a datapoint we can't track (no ID to delete/re-sync later), so it is a failed
+// create: throw so the caller retries instead of silently stamping the row
+// synced and orphaning whatever may have been created server-side.
+function createdNameOrThrow_(caller, createResponse) {
+  const name = extractDataPointName_(createResponse);
+  if (!name) {
+    throw new Error(
+      `${caller}: create returned no datapoint name: ${JSON.stringify(createResponse)}`,
+    );
+  }
+  return name;
+}
+
 // Returns the created datapoint's resource name. Accepts an explicit interval
 // in UTC ms plus the offsets that applied at each endpoint.
 function createExerciseAt(
@@ -427,19 +356,12 @@ function createExerciseAt(
   const payload = {
     dataSource: { recordingMethod: "MANUAL" },
     exercise: {
-      // No activeDuration: the server computes it from the interval and
-      // ignores the client either way. Measured against the live API on
-      // 2026-08-19: a create sending 137s for a 600s interval reads back 600s,
-      // a create omitting the field reads back 600s just the same, and a PATCH
-      // that lengthens the interval moves it on its own. The value we used to
-      // send was the interval's length, so this changes nothing on the card.
+      // No activeDuration: the server computes it from the interval and ignores
+      // the client's value (measured 2026-08-19).
       //
-      // No displayName: for every exerciseType except OTHER the server ignores
-      // whatever the client sends and derives the card's title from
-      // exerciseType. Confirmed by the Health API team in 2026-08 and measured
-      // on 2026-08-19: a datapoint created without one reads back as
-      // "Strength training", which is not even the "Strength Training" this
-      // client used to send. exerciseType is the single lever on the title.
+      // No displayName: for every exerciseType except OTHER, the server ignores
+      // the client's value and derives the card's title from exerciseType
+      // (confirmed by the Health API team in 2026-08).
       exerciseType: "STRENGTH_TRAINING",
       interval: buildIntervalFromUtc_(
         startUtcMs,
@@ -450,18 +372,10 @@ function createExerciseAt(
       notes,
     },
   };
-  const resp = httpJson_("POST", url, payload);
-  const name = extractDataPointName_(resp);
-  if (!name) {
-    // POST returned 2xx but no parseable resource name. We can't track an
-    // untracked datapoint (no ID to delete/re-sync later), so treat it as a
-    // failed create: throw so the caller retries instead of silently stamping
-    // the row synced and orphaning whatever may have been created server-side.
-    throw new Error(
-      `createExerciseAt: create returned no datapoint name: ${JSON.stringify(resp)}`,
-    );
-  }
-  return name;
+  return createdNameOrThrow_(
+    "createExerciseAt",
+    httpJson_("POST", url, payload),
+  );
 }
 
 // Returns the created datapoint's resource name.
@@ -475,27 +389,14 @@ function createWeightAt(sampleUtcMs, sampleOffsetSeconds, lbs) {
       weightGrams: grams,
     },
   };
-  const resp = httpJson_("POST", url, payload);
-  const name = extractDataPointName_(resp);
-  if (!name) {
-    // See createExerciseAt: a create with no parseable resource name is a
-    // failed create, not a no-op success. Throw so the row retries.
-    throw new Error(
-      `createWeightAt: create returned no datapoint name: ${JSON.stringify(resp)}`,
-    );
-  }
-  return name;
+  return createdNameOrThrow_("createWeightAt", httpJson_("POST", url, payload));
 }
 
-// Update an existing weight datapoint's weightGrams in place. The body MUST
-// include sampleTime: empirically, any PATCH body without it returns 500
-// INTERNAL (matching the documented "minimal body 500s" pattern observed
-// for exercise PATCH). `name` is omitted from the body since the URL
-// already identifies the resource (AIP-134); the empirical probe confirms
-// the server accepts a body without `name`. The caller passes the prior
-// datapoint's sampleTime verbatim from a GET so the sample timestamp is
-// echoed back unchanged. createTime, dataSource, and the resource name are
-// preserved server-side.
+// Update a weight datapoint's weightGrams in place, which keeps its createTime,
+// dataSource and resource name. The body MUST include sampleTime: the API
+// answers any PATCH body without it with 500 INTERNAL. The caller passes the
+// value it read from a GET, so the sample time does not change. `name` is
+// omitted because the URL identifies the resource (AIP-134).
 function patchWeight(name, sampleTime, lbs) {
   const url = `${HEALTH_API_BASE}/${toMeName_(name)}`;
   const grams = Math.round(lbs * GRAMS_PER_LB);

@@ -3,21 +3,19 @@ const path = require("path");
 const vm = require("vm");
 
 const root = path.resolve(__dirname, "..");
-const srcFiles = [
-  "Config.gs",
-  "Parser.gs",
-  "Format.gs",
-  "Sheet.gs",
-  "HealthApi.gs",
-  "Main.gs",
-];
-// Harness.gs first: it declares the fakes the orchestration suite runs against.
-// Unlike this file it is pushed to Apps Script, so the fakes have one
-// definition and `Sync ▸ Run tests` exercises the same ones.
-const testFiles = ["Harness.gs", "Parser.test.gs", "Sync.test.gs"];
+// Read from the directory so a new source file cannot be left out. Apps Script
+// guarantees no load order, so none may be needed here either.
+const srcFiles = fs
+  .readdirSync(path.join(root, "src"))
+  .filter((f) => f.endsWith(".gs"))
+  .sort();
+// Harness.gs, TestKit.gs and the suites, which `Sync ▸ Run tests` also runs.
+const testFiles = fs
+  .readdirSync(path.join(root, "test"))
+  .filter((f) => f.endsWith(".gs"))
+  .sort();
 
-// Silence the code's diagnostic chatter (warn/info) so the suite output is just
-// the PASS/FAIL lines, which are emitted via console.log and captured below.
+// Silence warn/info so the output is only the PASS/FAIL lines printed below.
 const quietConsole = Object.assign({}, console, {
   warn: () => {},
   info: () => {},
@@ -100,11 +98,10 @@ const Session = {
   getScriptTimeZone: () => scriptTimeZone,
 };
 
-// Apps Script services the suites do not fake for themselves. SpreadsheetApp,
-// PropertiesService and LockService are not here: Harness.gs declares those
-// fakes and withSyncTestHarness_ installs them for the duration of the
-// orchestration suite, so this sandbox starts without them and a source file
-// reaching for one outside that window fails loudly.
+// The Apps Script services a test run does not fake. SpreadsheetApp,
+// PropertiesService, LockService, ScriptApp and UrlFetchApp are absent:
+// withSyncTestHarness_ in Harness.gs installs their fakes while the suites run,
+// so a source file reaching for one at load time fails loudly.
 const sandbox = {
   console: quietConsole,
   Utilities,
@@ -121,47 +118,32 @@ for (const f of testFiles) {
   vm.runInContext(code, sandbox, { filename: `test/${f}` });
 }
 
-const logs = [];
-const origLog = quietConsole.log;
-quietConsole.log = (...args) => {
-  logs.push(args.join(" "));
-  // .apply rather than a spread call: console.log's declared signature is not
-  // a bare rest parameter, so spreading an unknown-length array into it is a
-  // type error (TS2556) even though the call is valid at runtime.
-  origLog.apply(quietConsole, args);
-};
-// A suite that runs ZERO tests must fail the run: exiting green on "0 passed,
-// 0 failed" is how a renamed entry point or a lost results list turns the
-// whole suite off while CI stays green. Counted per suite, so one suite going
-// empty is caught even while the other still passes.
-const countResults = () => {
-  const output = logs.join("\n");
-  return {
-    failed: (output.match(/^FAIL /gm) || []).length,
-    passed: (output.match(/^PASS /gm) || []).length,
-  };
-};
-const suites = [
-  ["runParserTests", "runParserTests();"],
-  ["runSyncTests", "runSyncTests();"],
-];
-let emptySuite = false;
-try {
-  for (const [name, call] of suites) {
-    const before = countResults();
-    vm.runInContext(call, sandbox);
-    const after = countResults();
-    if (after.passed + after.failed === before.passed + before.failed) {
-      console.error(`${name} ran no tests`);
-      emptySuite = true;
-    }
-  }
-} finally {
-  quietConsole.log = origLog;
-}
+const suites = vm.runInContext("runTestSuites_(testSuites_())", sandbox);
+const results = suites.flatMap((suite) => suite.results);
+console.log(results.join("\n"));
 
-const { failed, passed } = countResults();
-console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);
-if (failed > 0 || emptySuite) {
+// A suite that runs zero tests must fail the run, or a suite that Harness.gs
+// does not list, or that lost its results, stays off while CI is green.
+const problems = suites
+  .filter((suite) => suite.results.length === 0)
+  .map((suite) => `${suite.name} ran no tests`);
+testFiles
+  .filter((f) => f.endsWith(".test.gs"))
+  .map((f) => f.replace(".test.gs", ""))
+  .forEach((name) => {
+    if (!suites.some((suite) => suite.name === name)) {
+      problems.push(`testSuites_ in Harness.gs does not list ${name}`);
+    }
+    if (vm.runInContext(`typeof run${name}Tests`, sandbox) !== "function") {
+      problems.push(`${name}.test.gs has no run${name}Tests entry point`);
+    }
+  });
+problems.forEach((problem) => console.error(problem));
+
+const failed = results.filter((r) => r.startsWith("FAIL ")).length;
+console.log(
+  `\n${results.length} tests: ${results.length - failed} passed, ${failed} failed`,
+);
+if (failed > 0 || problems.length > 0) {
   process.exit(1);
 }

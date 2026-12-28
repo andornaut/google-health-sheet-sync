@@ -1,9 +1,8 @@
 const DATE_COLUMN_HEADER = "Date";
 const WEIGHT_COLUMN_HEADER = "Weight";
-// Each content type has its own synced-at stamp so a row with both can record
-// weight progress without losing track that exercise is still pending. Cleared
-// independently per phase by onEditMarkDirty, which also triggers an immediate
-// sync of the edited row(s).
+// Each content type has its own synced-at stamp, so a row with both can record
+// weight progress while its exercise is still pending. onEditMarkDirty clears
+// them independently per phase.
 const EXERCISE_SYNCED_AT_COLUMN_HEADER = "Exercise Synced At";
 const WEIGHT_SYNCED_AT_COLUMN_HEADER = "Weight Synced At";
 const HEALTH_IDS_COLUMN_HEADER = "Created Health IDs";
@@ -32,10 +31,10 @@ const EXERCISE_EDIT_TIMES_COLUMN_HEADER = "Exercise Edit Times";
 // the weight phase's concurrent-edit guard. Advances on every weight edit
 // so weight re-edits update the sample time accordingly.
 const WEIGHT_EDITED_AT_COLUMN_HEADER = "Weight Edited At";
-// Resource name of the foreign STRENGTH_TRAINING datapoint a row's timing was
-// aligned to. Recomputed every sync. Also consulted by resolveForeignMatches_
-// so a foreign session already aligned to a non-ready row is excluded and
-// can't be aligned to a different row in a later incremental run.
+// JSON list of the foreign STRENGTH_TRAINING datapoints whose intervals the row
+// borrowed, rewritten whenever the exercise phase reconciles the row.
+// resolveForeignMatches_ reads it to exclude a session borrowed by a non-ready
+// row, so a later incremental run cannot give that session to a different row.
 const MATCHED_HEALTH_SESSION_COLUMN_HEADER = "Matched Health Session";
 const MANAGED_COLUMN_HEADERS = [
   EXERCISE_SYNCED_AT_COLUMN_HEADER,
@@ -47,16 +46,17 @@ const MANAGED_COLUMN_HEADERS = [
   MATCHED_HEALTH_SESSION_COLUMN_HEADER,
   EXERCISE_EDIT_TIMES_COLUMN_HEADER,
 ];
+const MISSING_COLUMNS_MESSAGE =
+  "Managed columns missing. Use Sync ▸ Run setup.";
 
 // How often the polling trigger (flushPending) fires. onEdit syncs the edited
-// row(s) immediately; this poll is the retry net for edits that hit lock
-// contention or a transient failure, and the pass that re-aligns recent
-// unmatched rows once a late foreign session arrives. Apps Script has no
-// setTimeout; deferred work happens via periodic triggers.
+// row(s) immediately; this poll retries edits that hit lock contention or a
+// transient failure, and syncs the rows the backstop re-dirtied. Apps Script
+// has no setTimeout, so deferred work needs a periodic trigger.
 const POLL_INTERVAL_MIN = 5;
 
-// How long manual sync entry points (Run now, force-resync) wait to acquire
-// the script lock before giving up. Automatic triggers pass 0.
+// How long the manual sync entry points and the backstop wait for the script
+// lock before giving up. syncOnEdit and flushPending pass 0.
 const LOCK_WAIT_MS = 30 * 1000;
 
 // Cap rows processed per sync pass to stay under Apps Script's 6-minute
@@ -65,57 +65,50 @@ const LOCK_WAIT_MS = 30 * 1000;
 // are deferred to the next pass via PENDING_DIRTY_KEY.
 const MAX_ROWS_PER_SYNC = 100;
 
-// Script-properties key. Stores a generation marker (Date.now() string)
-// rather than a boolean: every dirty-marking call writes a fresh value, so
+// Script-properties key. Stores a generation marker (Date.now() string) rather
+// than a boolean: every dirty-marking call writes a fresh value, so
 // syncDirtyRows can detect concurrent edits during a pass by comparing the
 // value at end-of-pass with the value at start-of-pass. The flag is cleared
-// only at end-of-pass when (a) no work remains AND (b) the generation has
-// not advanced. This avoids the early-clear / hard-kill orphan window:
-// an Apps Script 6-minute timeout (or any uncaught throw) before the finally
-// block runs leaves the flag set, so the next flushPending retries the
-// remaining dirty rows instead of stalling until a new edit.
+// only at end-of-pass, when no work remains AND the generation has not
+// advanced. A pass that ends before finishPass_ runs, by the 6-minute limit or
+// an uncaught throw, therefore leaves the flag set, and the next flushPending
+// retries the remaining dirty rows.
 const PENDING_DIRTY_KEY = "pendingDirty";
 
-// Synthetic timing is the fallback when a row has no Exercise First Edited
-// At / Exercises Last Edited At / Weight Edited At timestamps (e.g. rows
-// imported in bulk): startHour = SYNTHETIC_START_HOUR, endHour = startHour +
-// SYNTHETIC_DURATION_HOURS, on the row's own date.
+// Synthetic timing: the session's hours on the row's own date, for a row with
+// neither usable edit timestamps nor a prior datapoint (e.g. rows imported in
+// bulk).
 const SYNTHETIC_START_HOUR = 12;
 const SYNTHETIC_DURATION_HOURS = 1;
 
 // Bounds for edit-derived exercise interval duration. The MIN floor doubles as
 // the start-only default: a single-edit row (start == last edit, no observed
-// end) has a zero/negative raw span that floors to MIN, and two near-instant
-// edits (which would otherwise produce a span the Health API 500s on) floor to
-// the same value, so every edit-derived exercise is at least MIN.
+// end) has a zero/negative raw span that floors to MIN. Two near-instant edits,
+// which would otherwise produce a span the Health API 500s on, floor to the
+// same value.
 //
-// MAX does double duty. It bounds the duration on the one path that still
-// clamps (a row with no prior datapoint), and more importantly it is the
-// stated belief about how long a workout can run: exerciseEditSpansWorkout_
-// treats an edit further than MAX from the first one as a later correction
-// rather than part of the session, so a row that already has a recorded
-// interval keeps it instead of being stretched to the cap. See
-// editDerivedDurationMs_ and exerciseEditIsUsable_.
+// MAX bounds the duration of a row with no prior datapoint. It is also the
+// assumed limit on how long a workout runs: exerciseEditSpansWorkout_ treats an
+// edit further than MAX from the first one as a later correction, so a row with
+// a recorded interval keeps it. See editDerivedDurationMs_ and
+// exerciseEditIsUsable_.
 const MIN_EXERCISE_DURATION_MS = 10 * 60 * 1000;
 const MAX_EXERCISE_DURATION_MS = 120 * 60 * 1000;
 
-// Backstop (backstop): re-reviews recent exercise rows so a foreign session that
-// synced AFTER the row was already pushed can still re-align the row's interval.
-// LOOKBACK covers today + yesterday so a late-night workout whose foreign session
-// lands the next morning is caught; INTERVAL_HOURS is the time-based trigger
-// cadence (it runs off the 5-min poll so foreign re-review doesn't query the
-// Health API every 5 minutes; a late foreign session aligns within this interval).
+// The backstop re-reviews recent exercise rows, so a foreign session that
+// synced AFTER the row was pushed can still align the row's interval. LOOKBACK
+// covers today and yesterday, so a late-night workout whose foreign session
+// arrives the next morning is caught. INTERVAL_HOURS is the trigger cadence,
+// slower than the poll so that the re-review does not query the Health API
+// every few minutes.
 const BACKSTOP_LOOKBACK_DAYS = 2;
 const BACKSTOP_INTERVAL_HOURS = 4;
 
-// Orphan reconciliation (reconcileExerciseOrphans_, run from backstop):
-// how many civil days back to scan for sync-created exercise datapoints that no
-// row's Created Health IDs references. These are leaked by the two accepted
-// create-orphan windows (a create POST that succeeds server-side but times out
-// client-side and is retried; a 6-minute hard kill landing after the POST
-// returns but before the ID is persisted). A wider lookback than the
-// foreign-match lookback since an orphan can sit indefinitely and is only ever
-// removed here; bounded so each scan stays cheap (one list call per day scanned).
+// How many civil days back the backstop scans for orphans: sync-created
+// datapoints that no row's Created Health IDs references, leaked by the
+// accepted create windows (see reconcileDataPointOrphans_). Wider than the
+// foreign-match lookback, since nothing else removes an orphan. Bounded, since
+// each day costs one list call per data type.
 const ORPHAN_RECONCILE_LOOKBACK_DAYS = 7;
 
 // Safety bound on the backstop's cleared-content reconciliation
@@ -123,7 +116,7 @@ const ORPHAN_RECONCILE_LOOKBACK_DAYS = 7;
 // is a per-row, human-scale action: a handful of rows at a time. A stale set
 // larger than this is evidence of a systemic change instead (an exercise column
 // deleted, a bulk reformat), where deleting would destroy history rather than
-// reconcile it. Past the bound the backstop logs an error and reconciles
+// reconcile it. Past the bound the backstop throws an error and reconciles
 // nothing, leaving the sheet untouched for a human to look at; "Resync selected
 // rows" still works if the large set really was intended.
 const STALE_RECONCILE_MAX_ROWS = 10;
@@ -142,18 +135,14 @@ const STALE_RECONCILE_MAX_ROWS = 10;
 // the foreign one, which would unshadow the card at the cost of a start time
 // that no longer matches the real workout.
 //
-// When a row's edit window overlaps pre-existing foreign STRENGTH_TRAINING
-// sessions (e.g. ones started/stopped manually on a watch/Fitbit), we copy
-// their start/end times onto the datapoints we create: the manual start/stop
-// is more accurate than our edit-derived window. A foreign session is a
-// candidate when its interval overlaps [firstEdit - buffer, lastEdit +
-// buffer]; the row claims EVERY overlapping candidate, and
-// partitionExercisesBySession_ splits the row's exercises across them (one
-// datapoint per claimed session) using the same buffer as the slack when
-// deciding which session an exercise's first edit fell in. Overlap is computed
-// in absolute UTC, so a workout that crosses local midnight still matches a
-// candidate logged on the adjacent civil date. Rows without same-date exercise
-// edit timestamps get no alignment and fall through to synthetic/prior timing.
+// When a row's edit window overlaps foreign STRENGTH_TRAINING sessions (e.g.
+// ones started and stopped on a watch), the datapoints we create copy their
+// start/end times: a manual start/stop is more accurate than the edit-derived
+// window. The window is [firstEdit - buffer, lastEdit + buffer], with the edit
+// span capped at MAX_EXERCISE_DURATION_MS. The row claims EVERY overlapping
+// session, and partitionExercisesBySession_ splits the row's exercises across
+// them, allowing the same buffer between a session and an exercise's first
+// edit. See resolveForeignMatches_.
 //
 // Caveat: two overlapping STRENGTH_TRAINING datapoints (ours + the device's)
 // may both feed daily aggregates (:dailyRollUp, active minutes) even though
@@ -174,26 +163,16 @@ const HEALTH_API_BASE = "https://health.googleapis.com/v4";
 
 const GRAMS_PER_LB = 453.59237;
 
-// Reject bodyweight values above this as fat-finger typos (e.g. 1850 for
-// 185.0). Without the cap the Health API accepts and syncs the bad value.
+// Bodyweight values above this are treated as typos (e.g. 1850 for 185.0),
+// which the Health API would accept.
 const MAX_BODYWEIGHT_LB = 499;
 
-// Reject bodyweight values below this as mis-entries: typically a rep count or
-// set count accidentally typed into the Weight column (e.g. "5"). A real adult
-// bodyweight never lands here, so treating sub-floor values as no-bodyweight
-// avoids syncing a 5 lb "weight" datapoint. Symmetric counterpart to
-// MAX_BODYWEIGHT_LB.
+// Bodyweight values below this are treated as mis-entries, typically a rep or
+// set count typed into the Weight column (e.g. "5").
 const MIN_BODYWEIGHT_LB = 50;
 
-// Row-date validation (validateRowDates_, run at the start of every trigger):
-// data rows must be in strictly increasing date order down the sheet (which
-// also forbids two rows on the same date), and every date's year must fall
-// within [MIN_ROW_DATE_YEAR, MAX_ROW_DATE_YEAR]: the year bounds catch
-// fat-fingered dates (e.g. 0226-06-12 for 2026-06-12) before a sync writes a
-// datapoint at the bogus time. On violation, syncOnEdit throws uncaught so
-// Apps Script emails the owner about the failed trigger execution (the edit
-// that broke the rule is the moment to alarm); flushPending and backstop log
-// an error and skip instead, so a standing violation doesn't email every
-// 5-minute poll.
+// Allowed years for a row's Date (findRowDateViolation_). They catch a mistyped
+// date (e.g. 0226-06-12 for 2026-06-12) before a sync writes a datapoint at
+// that time.
 const MIN_ROW_DATE_YEAR = 2025;
 const MAX_ROW_DATE_YEAR = 2049;

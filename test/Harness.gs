@@ -1,18 +1,59 @@
-// In-memory fakes for the Apps Script services the orchestration code touches
-// (SpreadsheetApp, PropertiesService, LockService), and the wrapper that swaps
-// them in for the duration of a suite.
+// In-memory fakes for the Apps Script services the code touches, the wrapper
+// that swaps them in for the duration of a test run, the list of suites, and
+// the entry points that run and report them.
 //
-// Pushed to Apps Script, unlike run.js, so `Sync ▸ Run tests` runs the
-// orchestration suite there as well as locally. run.js loads this same file
-// into its VM sandbox, so the fakes have one definition rather than two that
-// drift apart.
+// Pushed to Apps Script, unlike run.js and mutate.js, so `Sync ▸ Run tests`
+// runs the same suites against the same fakes as `npm test`.
 //
-// ES2019: Apps Script's V8 runtime is old enough that optional chaining and
-// nullish coalescing do not parse here. Object keys are alphabetical because
-// the .gs lint config requires it, not because the order means anything.
+// Syntax is limited to ES2019, which eslint.config.mjs enforces for .gs files.
+// Object keys are alphabetical because the same config requires it, not because
+// the order means anything.
+
+// A range of `sheet` over the grid that `cells` reads and writes. Both
+// coordinates are 1-based.
+function makeFakeRange_(sheet, cells, row, col, rows, cols) {
+  return {
+    getColumn: () => col,
+    getLastColumn: () => col + cols - 1,
+    getLastRow: () => row + rows - 1,
+    getNumRows: () => rows,
+    getRow: () => row,
+    getSheet: () => sheet,
+    getValue: () => cells.getCell(row - 1, col - 1),
+    getValues: () => {
+      const out = [];
+      for (let i = 0; i < rows; i++) {
+        const r = [];
+        for (let j = 0; j < cols; j++) {
+          r.push(cells.getCell(row - 1 + i, col - 1 + j));
+        }
+        out.push(r);
+      }
+      return out;
+    },
+    setValue: (v) => {
+      cells.setCell(row - 1, col - 1, v);
+    },
+    setValues: (vals) => {
+      // The real service rejects a mismatch; without this check an
+      // off-by-one in a bulk write passes locally and throws in Apps Script.
+      if (vals.length !== rows || vals.some((r) => r.length !== cols)) {
+        throw new Error(
+          `setValues: data is ${vals.length}x${(vals[0] || []).length}, range is ${rows}x${cols}`,
+        );
+      }
+      for (let i = 0; i < rows; i++) {
+        for (let j = 0; j < cols; j++) {
+          cells.setCell(row - 1 + i, col - 1 + j, vals[i][j]);
+        }
+      }
+    },
+  };
+}
 
 function makeFakeSheet_(sheetId) {
   let grid = []; // grid[r0][c0], 0-indexed; auto-grows on write
+  let maxColumns = 26; // a new tab's width; a range past it throws
   const isEmpty = (v) => v === "" || v === null || v === undefined;
   const ensure = (r0, c0) => {
     while (grid.length <= r0) {
@@ -35,6 +76,10 @@ function makeFakeSheet_(sheetId) {
     _selection: null,
     _setGrid(rows) {
       grid = rows.map((r) => r.slice());
+      maxColumns = 26;
+    },
+    _setMaxColumns(n) {
+      maxColumns = n;
     },
     // Selection fake for resyncSelectedRows: _setSelection([[firstRow, numRows], ...]),
     // or null to simulate "nothing selected".
@@ -73,50 +118,23 @@ function makeFakeSheet_(sheetId) {
       }
       return last;
     },
+    getMaxColumns: () => maxColumns,
     getName: () => `Sheet${sheetId}`,
     getRange(row, col, numRows, numCols) {
       const rows = numRows || 1;
       const cols = numCols || 1;
-      return {
-        getColumn: () => col,
-        getLastColumn: () => col + cols - 1,
-        getLastRow: () => row + rows - 1,
-        getNumRows: () => rows,
-        getRow: () => row,
-        getSheet: () => sheet,
-        getValue: () => getCell(row - 1, col - 1),
-        getValues: () => {
-          const out = [];
-          for (let i = 0; i < rows; i++) {
-            const r = [];
-            for (let j = 0; j < cols; j++) {
-              r.push(getCell(row - 1 + i, col - 1 + j));
-            }
-            out.push(r);
-          }
-          return out;
-        },
-        setValue: (v) => {
-          setCell(row - 1, col - 1, v);
-        },
-        setValues: (vals) => {
-          // The real service rejects a mismatch; without this check an
-          // off-by-one in a bulk write passes locally and throws in Apps Script.
-          if (vals.length !== rows || vals.some((r) => r.length !== cols)) {
-            throw new Error(
-              `setValues: data is ${vals.length}x${(vals[0] || []).length}, range is ${rows}x${cols}`,
-            );
-          }
-          for (let i = 0; i < rows; i++) {
-            for (let j = 0; j < cols; j++) {
-              setCell(row - 1 + i, col - 1 + j, vals[i][j]);
-            }
-          }
-        },
-      };
+      if (col + cols - 1 > maxColumns) {
+        throw new Error(
+          "The coordinates of the range are outside the dimensions of the sheet.",
+        );
+      }
+      return makeFakeRange_(sheet, { getCell, setCell }, row, col, rows, cols);
     },
     getSheetId: () => sheetId,
     hideColumns: () => {},
+    insertColumnAfter: () => {
+      maxColumns++;
+    },
   };
   return sheet;
 }
@@ -133,6 +151,27 @@ function makeFakeStore_() {
     getProperty: (k) => (k in m ? m[k] : null),
     setProperty: (k, v) => {
       m[k] = String(v);
+    },
+  };
+}
+
+// A lock over `lockState.held`, which every lock of one harness shares.
+function makeFakeLock_(lockState) {
+  let owned = false;
+  return {
+    releaseLock: () => {
+      if (owned) {
+        lockState.held = false;
+        owned = false;
+      }
+    },
+    tryLock: () => {
+      if (lockState.held && !owned) {
+        return false;
+      }
+      lockState.held = true;
+      owned = true;
+      return true;
     },
   };
 }
@@ -160,25 +199,7 @@ function buildSyncTestHarness_() {
       toasts.push(String(msg));
     },
   };
-  const makeLock = () => {
-    let owned = false;
-    return {
-      releaseLock: () => {
-        if (owned) {
-          lockState.held = false;
-          owned = false;
-        }
-      },
-      tryLock: () => {
-        if (lockState.held && !owned) {
-          return false;
-        }
-        lockState.held = true;
-        owned = true;
-        return true;
-      },
-    };
-  };
+  const makeLock = () => makeFakeLock_(lockState);
 
   return {
     handle: {
@@ -200,21 +221,17 @@ function buildSyncTestHarness_() {
         getScriptProperties: () => scriptProps,
         getUserProperties: makeFakeStore_,
       },
-      // Not used by the orchestration suite either: no test runs setup() or
-      // installTriggers(). Faked for the same reason as UrlFetchApp below: in
-      // Apps Script the real service is in scope, and a future test reaching
-      // it would delete and recreate the project's real triggers mid-run.
+      // Not used: tests of setup() stub installTriggers(). Faked for the same
+      // reason as UrlFetchApp below: in Apps Script the real service is in
+      // scope, and a test reaching it would delete and recreate the project's
+      // real triggers.
       ScriptApp: {
         _syncTestFake: true,
         getProjectTriggers: () => {
-          throw new Error(
-            "ScriptApp: the orchestration suite must not touch real triggers.",
-          );
+          throw new Error("ScriptApp: the tests must not touch real triggers.");
         },
         newTrigger: () => {
-          throw new Error(
-            "ScriptApp: the orchestration suite must not touch real triggers.",
-          );
+          throw new Error("ScriptApp: the tests must not touch real triggers.");
         },
       },
       SpreadsheetApp: {
@@ -225,20 +242,22 @@ function buildSyncTestHarness_() {
           throw new Error("no UI");
         },
       },
-      // Not used by the orchestration suite: every test stubs the Health API
-      // functions above httpJson_. It is faked so that a test which forgets one
-      // fails here instead of reaching the real Health account. Locally the
-      // sandbox simply has no UrlFetchApp, so the same slip is a ReferenceError;
-      // in Apps Script the real service is in scope and would send the request.
+      // Not used: every test stubs this service or the functions above it. It is
+      // faked so that a test which forgets fails here: in Apps Script the real
+      // service is in scope and would send the request to the real Health
+      // account.
       UrlFetchApp: {
         _syncTestFake: true,
         fetch: () => {
           throw new Error(
-            "UrlFetchApp: the orchestration suite must stub the Health API; " +
+            "UrlFetchApp: the tests must stub the Health API; " +
               "an unstubbed call would reach the real account.",
           );
         },
       },
+      // syncDirtyRows checks authorization before each pass, through the OAuth2
+      // library that the local sandbox does not have.
+      getHealthAccessToken_: () => "test-token",
     },
   };
 }
@@ -248,8 +267,8 @@ function buildSyncTestHarness_() {
 //
 // The swap is verified before fn runs, and a failure throws rather than
 // degrading: in Apps Script the real SpreadsheetApp and PropertiesService reach
-// the live spreadsheet and the real script properties, and this suite writes
-// rows, clears stamps and deletes the pending-dirty flag. An assignment that
+// the live spreadsheet and the real script properties, and the tests write
+// rows, clear stamps and delete the pending-dirty flag. An assignment that
 // silently failed to shadow would run all of that against real data. Refusing
 // to start is the only safe failure, so do not soften this into a warning.
 function withSyncTestHarness_(fn) {
@@ -272,7 +291,7 @@ function withSyncTestHarness_(fn) {
     ) {
       throw new Error(
         "withSyncTestHarness_: the Apps Script services did not shadow; " +
-          "refusing to run the orchestration suite against live data.",
+          "refusing to run the tests against live data.",
       );
     }
     return fn(built.handle);
@@ -283,8 +302,42 @@ function withSyncTestHarness_(fn) {
   }
 }
 
-// One suite's PASS/FAIL list, counted. Shared so the suites and runAllTests
-// word their summaries the same way.
+// Every suite: `name` is the base name of its test/<name>.test.gs file, which
+// run.js checks. Listed by hand because Apps Script offers no way to find them.
+function testSuites_() {
+  return [
+    { define: parserTests_, name: "Parser" },
+    { define: formatTests_, name: "Format" },
+    { define: civilTimeTests_, name: "CivilTime" },
+    { define: sheetTests_, name: "Sheet" },
+    { define: dateValidationTests_, name: "DateValidation" },
+    { define: healthApiTests_, name: "HealthApi" },
+    { define: rowTimingTests_, name: "RowTiming" },
+    { define: foreignMatchTests_, name: "ForeignMatch" },
+    { define: dirtyRowsTests_, name: "DirtyRows" },
+    { define: syncRowTests_, name: "SyncRow" },
+    { define: syncRowSessionsTests_, name: "SyncRowSessions" },
+    { define: syncRowDatesTests_, name: "SyncRowDates" },
+    { define: syncPassTests_, name: "SyncPass" },
+    { define: backstopTests_, name: "Backstop" },
+    { define: mainTests_, name: "Main" },
+  ];
+}
+
+// Runs `suites` and returns each one's PASS/FAIL list as { name, results }.
+// All of them share one harness, because getSheet_ caches the first sheet it
+// sees for the rest of the execution.
+function runTestSuites_(suites) {
+  return withSyncTestHarness_((H) =>
+    suites.map(({ define, name }) => {
+      const results = [];
+      define(buildTestKit_(H, results));
+      return { name, results };
+    }),
+  );
+}
+
+// One suite's PASS/FAIL list, counted.
 function summarizeTestResults_(results) {
   const failures = results.filter((r) => r.startsWith("FAIL "));
   const passed = results.length - failures.length;
@@ -296,47 +349,44 @@ function summarizeTestResults_(results) {
 
 // alert() blocks until the dialog is dismissed, and getUi() succeeds whenever
 // the bound spreadsheet is open, including for a run started from the editor's
-// Run button. So an execution shows at most one: two suites that each alerted
-// left the second one waiting behind a modal in a tab nobody was looking at,
-// which reads as a hung execution. Keep it to one per entry point.
-function showTestAlert_(text) {
+// Run button. A second alert would wait behind the first in a tab nobody is
+// looking at, which reads as a hung execution. So an entry point shows one.
+//
+// Call it outside withSyncTestHarness_, whose fake getUi throws.
+function logAndAlert_(msg) {
+  console.log(msg);
   try {
-    SpreadsheetApp.getUi().alert(text);
+    SpreadsheetApp.getUi().alert(msg);
   } catch {
     /* no UI: the container is closed, or this is not a bound execution */
   }
 }
 
-// Full dump plus the single alert, for a suite run on its own.
-function reportTestResults_(title, results) {
-  const msg = `${results.join("\n")}\n\n${summarizeTestResults_(results).summary}`;
-  console.log(msg);
-  showTestAlert_(`${title}\n\n${msg}`);
+// The body of each suite's run<name>Tests entry point: its full PASS list.
+function reportTestSuite_(name) {
+  const [{ results }] = runTestSuites_(
+    testSuites_().filter((suite) => suite.name === name),
+  );
+  logAndAlert_(
+    `${name} tests\n\n${results.join("\n")}\n\n${summarizeTestResults_(results).summary}`,
+  );
 }
 
-// Menu entry point for `Sync ▸ Run tests`, and the only place that knows about
-// both suites. No arguments, because the Apps Script editor's Run button
-// supplies none.
+// Menu entry point for `Sync ▸ Run tests`. No arguments, because the Apps
+// Script editor's Run button supplies none.
 //
-// Reports compactly rather than dumping both suites: Apps Script truncates an
-// over-long execution log, and one suite's full PASS list already approaches
-// the limit, so dumping both drops the second summary, which is the line worth
-// reading. Run a suite on its own for its full list.
+// Reports one line per suite plus the failures: Apps Script truncates an
+// over-long execution log, and the full PASS lists exceed the limit. Run a
+// suite on its own for its full list.
 function runAllTests() {
-  const suites = [
-    { results: runParserTestsBody_(), title: "Parser / pure-helper tests" },
-    {
-      results: withSyncTestHarness_(runSyncTestsBody_),
-      title: "Orchestration tests",
-    },
-  ];
   const lines = [];
-  suites.forEach((suite) => {
-    const counted = summarizeTestResults_(suite.results);
-    lines.push(`${suite.title}: ${counted.summary}`);
-    counted.failures.forEach((f) => lines.push(`  ${f}`));
+  const all = [];
+  runTestSuites_(testSuites_()).forEach(({ name, results }) => {
+    const { failures, summary } = summarizeTestResults_(results);
+    lines.push(`${name}: ${summary}`);
+    failures.forEach((f) => lines.push(`  ${f}`));
+    results.forEach((r) => all.push(r));
   });
-  const msg = lines.join("\n");
-  console.log(msg);
-  showTestAlert_(msg);
+  lines.push(`Total: ${summarizeTestResults_(all).summary}`);
+  logAndAlert_(lines.join("\n"));
 }

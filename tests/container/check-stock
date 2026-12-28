@@ -4,12 +4,12 @@ checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 # shellcheck source=tests/container/stock
 source "${checkout}/tests/container/stock"
 action=${1:-check}
-case "${action}" in check|lint|test|build) ;; *) exit 2 ;; esac
-if (( $# > 1 )); then exit 2; fi
+case "${action}" in check|lint|test|build) ;; *) printf 'Unknown stock check: %s\n' "${action}" >&2; exit 2 ;; esac
+if (( $# > 1 )); then printf '%s\n' 'Stock checks do not accept extra arguments.' >&2; exit 2; fi
 if [[ ${action} == build ]]; then printf '%s\n' 'No build check is declared.' >&2; exit 2; fi
 native_arguments=("${action}")
 if [[ ${action} == test && -n ${TEST_ARGS:-} ]]; then
-    case "${TEST_ARGS}" in --unit|--mutation) native_arguments+=("${TEST_ARGS}") ;; *) exit 2 ;; esac
+    case "${TEST_ARGS}" in --unit|--mutation) native_arguments+=("${TEST_ARGS}") ;; *) printf '%s\n' 'TEST_ARGS must be --unit or --mutation.' >&2; exit 2 ;; esac
 fi
 stock_begin "${checkout}"
 node_image=

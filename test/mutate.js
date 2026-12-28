@@ -1,27 +1,30 @@
 // Mutation check for the test suite itself: `npm run mutate`.
 //
-// Every entry below undoes one decision the code makes on purpose. The suite is
-// expected to FAIL for each. A mutation that survives means the decision is no
-// longer pinned by any test, so a future change could silently undo it and the
-// green suite would say nothing. That is the failure mode this file exists to
-// catch: `npm test` proves the code works today, this proves the tests would
-// notice if it stopped.
+// Every entry below undoes one decision the code makes on purpose, and the
+// suite is expected to FAIL for each. A mutation that survives means no test
+// pins that decision, so a later change could undo it against a green suite.
 //
-// Adding to the catalog: when a review or a bug turns up a decision worth
-// keeping, add the mutation that undoes it here, in the same commit as the test
-// that catches it. `name` is the decision stated as its undoing.
+// When a review or a bug turns up a decision worth keeping, add the mutation
+// that undoes it here, in the same commit as the test that catches it. `name`
+// is the decision stated as its undoing.
 //
-// `find` must match the source EXACTLY and exactly once. A pattern that no
-// longer matches is a hard error, not a skip: the code moved and the entry
-// needs re-anchoring, which is the moment to check the decision still holds.
-// Reformatting the sources breaks every anchor at once, so CI runs this check
-// alongside the suite; without that the catalog rots silently and proves
-// nothing while still reporting success on the entries that happen to match.
+// `find` must match the source EXACTLY and exactly once. A pattern that does
+// not is a hard error, not a skip: the code moved, and re-anchoring the entry
+// is the moment to check that the decision still holds.
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
-const root = path.resolve(__dirname, "..");
+// Mutates a copy, so an interrupted run cannot leave a mutated source in the
+// checkout for `npm run deploy` to push.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "mutate-"));
+["src", "test"].forEach((dir) => {
+  fs.cpSync(path.join(__dirname, "..", dir), path.join(root, dir), {
+    recursive: true,
+  });
+});
+process.on("exit", () => fs.rmSync(root, { force: true, recursive: true }));
 
 const MUTATIONS = [
   // ---- Parser / notes -----------------------------------------------------
@@ -215,29 +218,13 @@ const MUTATIONS = [
   },
   // ---- Health API shaping -------------------------------------------------
   {
-    // Feeds weight orphan attribution: selectOrphanDataPointNames_ only spares a
-    // candidate whose googleWebClientId is null, so claiming ours for a foreign
-    // datapoint makes the backstop delete data we do not own.
+    // Feeds weight orphan attribution, which spares a candidate unless its
+    // googleWebClientId is ours, so claiming ours for a foreign datapoint makes
+    // the backstop delete data we do not own.
     file: "HealthApi.gs",
     name: "listWeightOnDate claims our client id for every datapoint",
-    find:
-      "      googleWebClientId: (app && app.googleWebClientId) || null,\n" +
-      "      name: p.name,\n" +
-      "    });\n" +
-      "  }\n" +
-      "  return out;\n" +
-      "}\n" +
-      "\n" +
-      "function getTzOffsetSeconds_",
-    replace:
-      '      googleWebClientId: "ours",\n' +
-      "      name: p.name,\n" +
-      "    });\n" +
-      "  }\n" +
-      "  return out;\n" +
-      "}\n" +
-      "\n" +
-      "function getTzOffsetSeconds_",
+    find: "    out.push({\n      googleWebClientId: webClientIdOf_(p),\n",
+    replace: '    out.push({\n      googleWebClientId: "ours",\n',
   },
   {
     // Verified against the live API; a wrong member is a 400, not an empty list.
@@ -279,9 +266,8 @@ const MUTATIONS = [
     replace: "  if (false) {",
   },
   {
-    // Every tested zone is a whole hour, so the minutes term needs a half-hour
-    // zone (India, Newfoundland) to be exercised at all.
-    file: "HealthApi.gs",
+    // Only a zone off the whole hour (India, Newfoundland) exercises this term.
+    file: "CivilTime.gs",
     name: "the timezone offset drops its minutes term",
     find: "  return sign * (hours * 3600 + mins * 60);",
     replace: "  return sign * (hours * 3600);",
@@ -302,19 +288,17 @@ const MUTATIONS = [
     file: "HealthApi.gs",
     name: "a create returning no resource name no longer throws (exercise)",
     find:
-      "    throw new Error(\n" +
-      "      `createExerciseAt: create returned no datapoint name: ${JSON.stringify(resp)}`,\n" +
-      "    );",
-    replace: "    return null;",
+      "  return createdNameOrThrow_(\n" +
+      '    "createExerciseAt",\n' +
+      '    httpJson_("POST", url, payload),\n' +
+      "  );",
+    replace: '  return extractDataPointName_(httpJson_("POST", url, payload));',
   },
   {
     file: "HealthApi.gs",
     name: "a create returning no resource name no longer throws (weight)",
-    find:
-      "    throw new Error(\n" +
-      "      `createWeightAt: create returned no datapoint name: ${JSON.stringify(resp)}`,\n" +
-      "    );",
-    replace: "    return null;",
+    find: '  return createdNameOrThrow_("createWeightAt", httpJson_("POST", url, payload));',
+    replace: '  return extractDataPointName_(httpJson_("POST", url, payload));',
   },
   {
     file: "Config.gs",
@@ -364,37 +348,37 @@ const MUTATIONS = [
   },
   // ---- Timing resolution --------------------------------------------------
   {
-    file: "Main.gs",
+    file: "RowTiming.gs",
     name: "an edit span exactly at MAX no longer counts as spanning the workout",
     find: "  return spanMs <= MAX_EXERCISE_DURATION_MS;",
     replace: "  return spanMs < MAX_EXERCISE_DURATION_MS;",
   },
   {
-    file: "Main.gs",
+    file: "RowTiming.gs",
     name: "a foreign match no longer wins over edit/prior timing",
     find: "  if (foreignInterval) {",
     replace: "  if (false && foreignInterval) {",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "exerciseUnchanged_ stops comparing startTime",
     find: "  if (new Date(i.startTime).getTime() !== targetStartUtcMs) {\n    return false;\n  }\n",
     replace: "",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "exerciseUnchanged_ stops comparing notes",
     find: '  return (ex.notes || "") === (targetNotes || "");',
     replace: "  return true;",
   },
   {
-    file: "Main.gs",
+    file: "RowTiming.gs",
     name: "the edit-span test no longer protects a recorded interval",
     find: "  return exerciseEditSpansWorkout_(row) || !priorExercise;",
     replace: "  return true;",
   },
   {
-    file: "Main.gs",
+    file: "RowTiming.gs",
     name: "edit-derived duration loses its MIN floor / start-only default",
     find:
       "  return Math.min(\n" +
@@ -406,23 +390,19 @@ const MUTATIONS = [
 
   // ---- Foreign matching ---------------------------------------------------
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "two rows may borrow the same foreign session",
     find: "        candidates.splice(i, 1);",
     replace: "        void i;",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "sync-created datapoints are no longer excluded as foreign candidates",
-    find:
-      "  const excluded = {};\n" +
-      "  Object.keys(tracked).forEach((name) => {\n" +
-      "    excluded[name] = true;\n" +
-      "  });",
+    find: "  const excluded = Object.assign({}, tracked);",
     replace: "  const excluded = {};",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "a session aligned to a non-ready row is no longer excluded",
     find: "    if (!readyRowNums[m.rowNum]) {\n      excluded[m.name] = true;\n    }",
     replace: "    void m;",
@@ -430,78 +410,78 @@ const MUTATIONS = [
   {
     // The backstop's matched-row re-review depends on a ready row being able
     // to borrow its own recorded session again.
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "a ready row can no longer re-borrow the session recorded against it",
     find: "    readyRowNums[r.rowNum] = true;",
     replace: "    readyRowNums[r.rowNum] = false;",
   },
   {
     // A window straddling midnight has to probe both civil dates.
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "only the window's start date is probed for foreign sessions",
     find: "    probeDates[ymd(start)] = start;\n    probeDates[ymd(end)] = end;",
     replace: "    probeDates[ymd(start)] = start;",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "a zero-set-only row may anchor a foreign-match window",
     find: "      (r) => hasSendableExercises_(r.exercises) && exerciseEditIsOnRowDate_(r),",
     replace: "      (r) => exerciseEditIsOnRowDate_(r),",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "the foreign-match window is no longer clamped to MAX_EXERCISE_DURATION_MS",
     find:
-      "      const clampedEndMs =\n" +
-      "        startMs +\n" +
-      "        capExerciseDurationToMax_(r.exercisesLastEditedAt.getTime() - startMs);",
-    replace: "      const clampedEndMs = r.exercisesLastEditedAt.getTime();",
+      "  const clampedEndMs =\n" +
+      "    startMs +\n" +
+      "    capExerciseDurationToMax_(row.exercisesLastEditedAt.getTime() - startMs);",
+    replace: "  const clampedEndMs = row.exercisesLastEditedAt.getTime();",
   },
 
   // ---- Sync pass lifecycle ------------------------------------------------
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "the row cap no longer bounds the pass",
-    find: "      ready.length = MAX_ROWS_PER_SYNC;",
-    replace: "      void 0;",
+    find: "    ready.length = MAX_ROWS_PER_SYNC;",
+    replace: "    void 0;",
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "rows are no longer processed newest-first",
     find: "      const dateDiff = b.row.date.getTime() - a.row.date.getTime();",
     replace:
       "      const dateDiff = a.row.date.getTime() - b.row.date.getTime();",
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "a per-row failure aborts the pass instead of being isolated",
     find:
-      "      } catch (err) {\n" +
-      "        errors++;\n" +
-      "        unexpected.push(`row ${entry.row.rowNum}: ${err}`);",
+      "    } catch (err) {\n" +
+      "      errors++;\n" +
+      "      unexpected.push(`row ${row.rowNum}: ${err}`);",
     replace:
-      "      } catch (err) {\n" +
-      "        throw err;\n" +
-      "        // eslint-disable-next-line no-unreachable\n" +
-      "        unexpected.push(`row ${entry.row.rowNum}: ${err}`);",
+      "    } catch (err) {\n" +
+      "      throw err;\n" +
+      "      // eslint-disable-next-line no-unreachable\n" +
+      "      unexpected.push(`row ${row.rowNum}: ${err}`);",
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "the summary throw no longer sets the dirty flag",
-    find: "      markPendingDirty_();\n      // Carry the pass outcome in the message.",
-    replace: "      // Carry the pass outcome in the message.",
+    find: "    markPendingDirty_();\n    throw new Error(passFailureMessage_(",
+    replace: "    throw new Error(passFailureMessage_(",
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "the summary throw drops the deferred count",
-    find: '          deferredCount > 0 ? `, ${deferredCount} deferred by the row cap` : ""',
-    replace: '          ""',
+    find: '    deferredCount > 0 ? `, ${deferredCount} deferred by the row cap` : ""',
+    replace: '    ""',
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "a concurrent edit during a pass no longer preserves the dirty flag",
-    find: "      } else if (!concurrentEdit) {\n        props.deleteProperty(PENDING_DIRTY_KEY);",
-    replace: "      } else {\n        props.deleteProperty(PENDING_DIRTY_KEY);",
+    find: "  if (!concurrentEdit) {",
+    replace: "  if (true) {",
   },
 
   // ---- Per-row sync -------------------------------------------------------
@@ -509,127 +489,113 @@ const MUTATIONS = [
     // These four gate both the Synced At stamp and the retry. Not setting one
     // stamps the row synced and reports success, so nothing ever retries while
     // Health is missing the datapoint.
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a failed weight PATCH still stamps the phase synced",
     find:
-      "          console.error(`${tag}: patchWeight failed: ${err}`);\n" +
-      "          weightFailed = true;",
-    replace: "          console.error(`${tag}: patchWeight failed: ${err}`);",
-  },
-  {
-    file: "Main.gs",
-    name: "a partially-failed weight delete still stamps the phase synced",
-    find:
-      '      newWeightIds = deletePriorDataPoints_(tag, "weight", split.weight);\n' +
-      "      if (newWeightIds.length > 0) {\n" +
-      "        weightFailed = true;\n" +
-      "      }",
+      "    console.error(`${tag}: patchWeight failed: ${err}`);\n" +
+      "    return [err];",
     replace:
-      '      newWeightIds = deletePriorDataPoints_(tag, "weight", split.weight);',
+      "    console.error(`${tag}: patchWeight failed: ${err}`);\n" +
+      "    return [];",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
+    name: "a partially-failed weight delete still stamps the phase synced",
+    find: "  return { errors, ids: remaining };",
+    replace: "  void errors;\n  return { errors: [], ids: remaining };",
+  },
+  {
+    file: "SyncRow.gs",
     name: "a partially-failed exercise delete still stamps the phase synced",
-    find:
-      "      if (failedDeletes.length > 0) {\n" +
-      "        exerciseFailed = true;\n" +
-      "        newExerciseIds = newExerciseIds.concat(failedDeletes);\n" +
-      "      }",
-    replace: "      void failedDeletes;",
+    find: "      return { errors, ids: keptNames.concat(remaining), sessionNames };",
+    replace:
+      "      void errors;\n" +
+      "      return { errors: [], ids: keptNames.concat(remaining), sessionNames };",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a failed exercise create still stamps the phase synced",
     find:
-      "          console.error(`${tag}: createExerciseAt failed: ${err}`);\n" +
-      "          exerciseFailed = true;",
+      "      console.error(`${tag}: createExerciseAt failed: ${err}`);\n" +
+      "      return { errors: [err], ids };",
     replace:
-      "          console.error(`${tag}: createExerciseAt failed: ${err}`);",
+      "      console.error(`${tag}: createExerciseAt failed: ${err}`);\n" +
+      "      return { errors: [], ids };",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "the exercise concurrent-edit guard is gone",
-    find: "  if (exerciseReady && cols.exercisesLastEditedAtCol) {",
-    replace: "  if (false && exerciseReady && cols.exercisesLastEditedAtCol) {",
+    find: "        editedAtCol: cols.exercisesLastEditedAtCol,",
+    replace: "        editedAtCol: null,",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "the weight concurrent-edit guard is gone",
-    find: "  if (weightReady && cols.weightEditedAtCol) {",
-    replace: "  if (false && weightReady && cols.weightEditedAtCol) {",
+    find: "        editedAtCol: cols.weightEditedAtCol,",
+    replace: "        editedAtCol: null,",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a partially-synced row no longer advances the dirty generation",
     find: "    markPendingDirty_();\n    console.info(\n      `${tag}: partial progress",
     replace: "    console.info(\n      `${tag}: partial progress",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a 404 on the prior weight GET no longer drops the stale id",
-    find: "        split.weight = [];",
-    replace: "        void 0;",
+    find: "      return { errors: [], names: [], sampleTime: null };",
+    replace: "      return { errors: [], names, sampleTime: null };",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a weight-only edit GETs the exercise datapoint too",
     find: "    exerciseReady && hasSendableExercises_(row.exercises);",
     replace: "    exerciseReady || hasSendableExercises_(row.exercises);",
   },
   {
-    file: "Main.gs",
-    name: "two groups resolving to the same interval both POST (the second is silently discarded)",
-    find: "      if (seenIntervals[key]) {",
-    replace: "      if (false) {",
+    file: "SyncRow.gs",
+    name: "two groups resolving to the same interval both POST instead of merging",
+    find: "    const key = `${exercise.startUtcMs}-${exercise.endUtcMs}`;",
+    replace: "    const key = {};",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a 404 on a prior datapoint delete is retried forever instead of dropped",
     find: "      if (isNotFoundError_(err)) {\n        console.warn(\n          `${tag}: previous ${label} datapoint",
     replace:
       "      if (false) {\n        console.warn(\n          `${tag}: previous ${label} datapoint",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "prior datapoints are deleted in one batch instead of one name per call",
-    find:
-      "  const remaining = [];\n" +
-      "  names.forEach((name) => {\n" +
-      "    try {\n" +
-      "      deleteDataPointsByName([name]);",
-    replace:
-      "  const remaining = [];\n" +
-      "  names.forEach((name) => {\n" +
-      "    try {\n" +
-      "      deleteDataPointsByName(names);",
+    find: "      deleteDataPointsByName([name]);",
+    replace: "      deleteDataPointsByName(names);",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "the matched foreign sessions are no longer recorded on the row",
-    find:
-      "    writeMatchedHealthSessions(\n" +
-      "      row.rowNum,\n" +
-      "      cols.matchedHealthSessionCol,\n" +
-      "      usedSessionNames,\n" +
-      "    );",
-    replace: "    void usedSessionNames;",
+    find: "  if (exercise.sessionNames) {",
+    replace: "  if (false) {",
   },
 
   // ---- Cleared-content reconciliation (the backstop path) -----------------
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "cleared rows are no longer reconciled at all",
-    find: "    let stale = selectStaleDataPointRows_(rows);",
-    replace: "    let stale = { exerciseRowNums: [], weightRowNums: [] };",
+    find: "  const { exerciseRowNums, weightRowNums } = selectStaleDataPointRows_(rows);",
+    replace:
+      "  void rows;\n" +
+      "  const exerciseRowNums = [];\n" +
+      "  const weightRowNums = [];",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "stale weight rows are selected but never re-dirtied",
-    find: "      reDirtyRows_(weightTargets, { weightCol: weightSyncedAtCol });",
+    find: "      reDirtyRows_(weightTargets, { weightCol: cols.weightSyncedAtCol });",
     replace: "      void weightTargets;",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "an unparseable exercise cell counts as cleared (mass-delete on a header change)",
     find:
       "      !hasSendableExercises_(r.exercises) &&\n" +
@@ -638,7 +604,7 @@ const MUTATIONS = [
     replace: "      !hasSendableExercises_(r.exercises)\n    ) {",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "an unparseable bodyweight counts as cleared (mass-delete on a reformat)",
     find:
       "      r.bodyweight === null &&\n" +
@@ -647,7 +613,7 @@ const MUTATIONS = [
     replace: "      r.bodyweight === null\n    ) {",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "reconciliation no longer requires a tracked datapoint to exist",
     find:
       "      r.exerciseSyncedAt &&\n" +
@@ -658,7 +624,7 @@ const MUTATIONS = [
       "      !hasSendableExercises_(r.exercises) &&",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "already-dirty rows are re-dirtied again",
     find:
       "      r.exerciseSyncedAt &&\n" +
@@ -669,44 +635,35 @@ const MUTATIONS = [
       "      !hasSendableExercises_(r.exercises) &&",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "the mass-deletion bound is removed",
-    find: "    if (staleCount > STALE_RECONCILE_MAX_ROWS) {",
-    replace: "    if (false) {",
+    find: "  if (staleCount > STALE_RECONCILE_MAX_ROWS) {",
+    replace: "  if (false) {",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "the mass-deletion bound is off by one",
-    find: "    if (staleCount > STALE_RECONCILE_MAX_ROWS) {",
-    replace: "    if (staleCount >= STALE_RECONCILE_MAX_ROWS) {",
+    find: "  if (staleCount > STALE_RECONCILE_MAX_ROWS) {",
+    replace: "  if (staleCount >= STALE_RECONCILE_MAX_ROWS) {",
   },
   {
     file: "Sheet.gs",
     name: "hasExerciseText ignores blank-header columns (header change looks like a clear)",
-    find:
-      "    if (managedColNums.indexOf(c) !== -1) {\n" +
-      "      continue;\n" +
-      "    }\n" +
-      "    textCols.push(c);",
+    find: "    if (excluded.indexOf(c) === -1) {",
     replace:
-      "    if (managedColNums.indexOf(c) !== -1) {\n" +
-      "      continue;\n" +
-      "    }\n" +
-      '    if (!String(headers[c - 1] || "").trim()) {\n' +
-      "      continue;\n" +
-      "    }\n" +
-      "    textCols.push(c);",
+      "    const hasHeader = Object.keys(map).some((h) => h && map[h] === c);\n" +
+      "    if (hasHeader && excluded.indexOf(c) === -1) {",
   },
   {
     file: "Sheet.gs",
     name: "hasWeightText always reports empty",
-    find: "      hasWeightText: hasText(row[weightCol - 1])",
-    replace: "      hasWeightText: false",
+    find: "    hasWeightText: hasText_(at(cols.weightCol)),",
+    replace: "    hasWeightText: false,",
   },
 
   // ---- Backstop selection -------------------------------------------------
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "the backstop re-reviews rows with no sendable content",
     find:
       "      recentKeys.has(ymd(r.date)) &&\n" +
@@ -728,17 +685,16 @@ const MUTATIONS = [
     // cell cleared by typing a space keeps its datapoint.
     file: "Sheet.gs",
     name: "a whitespace-only cell no longer counts as empty",
-    find: '    v !== null && v !== undefined && String(v).trim() !== "";',
-    replace: '    v !== null && v !== undefined && String(v) !== "";',
+    find: 'String(value).trim() !== "";',
+    replace: 'String(value) !== "";',
   },
   {
     // An AND across the exercise columns makes a row with one blank column look
     // emptied, and the backstop then deletes its datapoint.
     file: "Sheet.gs",
     name: "hasExerciseText requires EVERY exercise column to hold text",
-    find: "      hasExerciseText: textCols.some((c) => hasText(row[c - 1])),",
-    replace:
-      "      hasExerciseText: textCols.every((c) => hasText(row[c - 1])),",
+    find: "textCols.some((c) => hasText_(at(c)))",
+    replace: "textCols.every((c) => hasText_(at(c)))",
   },
   {
     file: "Sheet.gs",
@@ -750,10 +706,10 @@ const MUTATIONS = [
     file: "Sheet.gs",
     name: "allMatchedSessions covers only rows with a parseable Date",
     find:
-      "      parseMatchedHealthSessions_(row[matchedHealthSessionCol - 1]).forEach(\n" +
-      "        (name) => allMatchedSessions.push({ name, rowNum }),\n" +
-      "      );",
-    replace: "      void matchedHealthSessionCol;",
+      "    matchedHealthSessions.forEach((name) =>\n" +
+      "      allMatchedSessions.push({ name, rowNum }),\n" +
+      "    );",
+    replace: "    void allMatchedSessions;",
   },
   {
     // The single-session format written before the cell became a JSON list.
@@ -765,16 +721,14 @@ const MUTATIONS = [
   {
     file: "Sheet.gs",
     name: "duplicate column headers are accepted silently",
-    find: "  if (duplicates.length > 0) {",
+    find: "  if (duplicateNames.size > 0) {",
     replace: "  if (false) {",
   },
   {
-    file: "Main.gs",
+    file: "SyncPass.gs",
     name: "a missing managed column no longer aborts the pass",
-    find:
-      "    if (!exerciseSyncedAtCol || !weightSyncedAtCol || !healthIdsCol) {\n" +
-      "      throw new Error(",
-    replace: "    if (false) {\n      throw new Error(",
+    find: "    throw new Error(MISSING_COLUMNS_MESSAGE);",
+    replace: "    void 0;",
   },
   {
     // An exercise column added after setup is the last column of the sheet.
@@ -794,34 +748,34 @@ const MUTATIONS = [
   {
     // Losing the conjunction lets a single-row range be read as one cell, so a
     // paste that blanks a cell would reach the delete path as a clear.
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a multi-cell range can be read as a single-cell clear",
     find: "  const singleCell = firstRow === rangeLastRow && firstCol === lastCol;",
     replace:
       "  const singleCell = firstRow === rangeLastRow || firstCol === lastCol;",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a single-cell clear of real content is no longer an edit",
     find:
       "  const clearedContent =\n" +
       "    singleCell &&\n" +
-      "    isEmptyValue(newValues[0] && newValues[0][0]) &&\n" +
-      "    !isEmptyValue(e.oldValue);",
+      "    isBlankCell_(values[0] && values[0][0]) &&\n" +
+      "    !isBlankCell_(e.oldValue);",
     replace: "  const clearedContent = false;",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "clearing an already-blank cell now counts as an edit",
     find:
       "  const clearedContent =\n" +
       "    singleCell &&\n" +
-      "    isEmptyValue(newValues[0] && newValues[0][0]) &&\n" +
-      "    !isEmptyValue(e.oldValue);",
+      "    isBlankCell_(values[0] && values[0][0]) &&\n" +
+      "    !isBlankCell_(e.oldValue);",
     replace: "  const clearedContent = singleCell;",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a weight edit also advances/seeds the exercise timestamps",
     find: "  if (marks.exerciseRows.size > 0) {",
     replace:
@@ -829,7 +783,7 @@ const MUTATIONS = [
       "  if (marks.exerciseRows.size > 0) {",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "an exercise edit also advances the weight timestamps",
     find: "  if (marks.weightRows.size > 0) {",
     replace:
@@ -837,108 +791,79 @@ const MUTATIONS = [
       "  if (marks.weightRows.size > 0) {",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "an exercise edit marks every row in the range, not just the ones with content",
-    find:
-      "      if (headerName) {\n" +
-      "        exerciseRows.add(rowNum);\n" +
-      "        const names = exerciseNamesByRow.get(rowNum) || new Set();\n" +
-      "        names.add(headerName);\n" +
-      "        exerciseNamesByRow.set(rowNum, names);\n" +
-      "      }",
+    find: "        exerciseRows.add(rowNum);",
     replace:
-      "      if (headerName) {\n" +
       "        for (let k = 0; k < numRows; k++) {\n" +
       "          exerciseRows.add(firstRow + k);\n" +
-      "        }\n" +
-      "      }",
+      "        }",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a weight edit marks every row in the range, not just the ones with content",
-    find:
-      "      if (c === weightCol) {\n" +
-      "        weightRows.add(rowNum);\n" +
-      "        continue;\n" +
-      "      }",
+    find: "        weightRows.add(rowNum);",
     replace:
-      "      if (c === weightCol) {\n" +
       "        for (let k = 0; k < numRows; k++) {\n" +
       "          weightRows.add(firstRow + k);\n" +
-      "        }\n" +
-      "        continue;\n" +
-      "      }",
+      "        }",
   },
   {
-    file: "Sheet.gs",
-    name: "stampRows_ overwrites rows outside the marked set",
-    find:
-      "  rows.forEach((r) => {\n" +
-      "    const i = r - block.first;\n" +
-      "    if (block.values[i][0] === value) {\n" +
-      "      return;\n" +
-      "    }",
+    file: "DirtyRows.gs",
+    name: "updateRows_ overwrites rows outside the marked set",
+    find: "  rows.forEach((r) => {\n    const cells = values[r - first];",
     replace:
-      "  block.values.forEach((_, i) => {\n" +
-      "    if (block.values[i][0] === value) {\n" +
-      "      return;\n" +
-      "    }",
+      "  values.forEach((cells) => {\n    const r = Array.from(rows)[0];",
   },
   {
-    file: "Sheet.gs",
-    name: "seedRows_ overwrites a non-blank Exercise First Edited At",
-    find:
-      '    if (current !== "" && current !== null && current !== undefined) {\n' +
-      "      return;\n" +
-      "    }",
-    replace: "    void current;",
+    file: "DirtyRows.gs",
+    name: "an exercise edit overwrites a non-blank Exercise First Edited At",
+    find: "      (current) => (isBlankCell_(current) ? nowIso : current),",
+    replace: "      () => nowIso,",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a blank-header scratch column counts as an exercise column",
-    find:
-      "      if (headerName) {\n" +
-      "        exerciseRows.add(rowNum);\n" +
-      "        const names = exerciseNamesByRow.get(rowNum) || new Set();\n" +
-      "        names.add(headerName);\n" +
-      "        exerciseNamesByRow.set(rowNum, names);\n" +
-      "      }",
-    replace: "      void headerName;\n      exerciseRows.add(rowNum);",
+    find: "      if (headerName) {\n        exerciseRows.add(rowNum);",
+    replace: "      exerciseRows.add(rowNum);\n      if (headerName) {",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a header-row edit marks the row dirty",
-    find: "  if (firstRow < 2) {\n    return false;\n  }",
-    replace: "  if (firstRow < 1) {\n    return false;\n  }",
+    find: "  if (firstRow < 2) {\n    return null;\n  }",
+    replace: "  if (firstRow < 1) {\n    return null;\n  }",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "a managed-column edit counts as an exercise edit",
     find: "      if (managedCols.indexOf(c) !== -1) {\n        continue;\n      }",
     replace: "      void managedCols;",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "edits on another sheet are no longer ignored",
-    find: "  if (sheet.getSheetId() !== getSheet_().getSheetId()) {\n    return false;\n  }",
-    replace: "  void sheet;",
+    find:
+      "  if (sheet.getSheetId() !== getSheet_().getSheetId()) {\n" +
+      "    return null;\n" +
+      "  }",
+    replace: "",
   },
 
   // ---- Date validation ----------------------------------------------------
   {
-    file: "Main.gs",
+    file: "DateValidation.gs",
     name: "duplicate row dates are accepted",
     find: "      if (key === prev.key) {",
     replace: "      if (false) {",
   },
   {
-    file: "Main.gs",
+    file: "DateValidation.gs",
     name: "out-of-order row dates are accepted",
     find: "      if (key < prev.key) {",
     replace: "      if (false) {",
   },
   {
-    file: "Main.gs",
+    file: "DateValidation.gs",
     name: "implausible row years are accepted",
     find: "    if (year < MIN_ROW_DATE_YEAR || year > MAX_ROW_DATE_YEAR) {",
     replace: "    if (false) {",
@@ -946,14 +871,27 @@ const MUTATIONS = [
   {
     file: "Main.gs",
     name: "syncOnEdit swallows a date violation instead of alarming",
-    find:
-      "  if (violation) {\n" +
-      "    throw new Error(`syncOnEdit: date validation failed: ${violation}`);\n" +
-      "  }",
-    replace: "  if (violation) {\n    return;\n  }",
+    find: "    throw new Error(`syncOnEdit: date validation failed: ${violation}`);",
+    replace: "    return;",
   },
   {
     file: "Main.gs",
+    name: "an edit made while the dates are invalid is not recorded",
+    find: "    marked = onEditMarkDirty(e);",
+    replace: "    marked = validateRowDates_() ? false : onEditMarkDirty(e);",
+  },
+  {
+    file: "Main.gs",
+    name: "a stored token blocks re-authorization",
+    find: "  const url = service.getAuthorizationUrl();",
+    replace:
+      "  if (service.hasAccess()) {\n" +
+      "    return;\n" +
+      "  }\n" +
+      "  const url = service.getAuthorizationUrl();",
+  },
+  {
+    file: "DateValidation.gs",
     name: "a time-based trigger throws on a date violation instead of skipping",
     find:
       "  console.error(\n" +
@@ -965,27 +903,20 @@ const MUTATIONS = [
 
   // ---- Orphan reconciliation ----------------------------------------------
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "orphan deletion no longer requires attributable ownership",
-    find: "    if (c.googleWebClientId && ourClientIds[c.googleWebClientId]) {",
+    find: "    if (ourClientIds.has(c.googleWebClientId)) {",
     replace: "    if (true) {",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "orphan reconciliation deletes tracked datapoints too",
-    find:
-      "    if (knownNames[c.name]) {\n" +
-      "      return;\n" +
-      "    }\n" +
-      "    if (c.googleWebClientId && ourClientIds[c.googleWebClientId]) {",
-    replace:
-      "    if (c.googleWebClientId && ourClientIds[c.googleWebClientId]) {",
+    find: "    if (knownNames[c.name]) {\n      return;\n    }\n",
+    replace: "",
   },
 
   // ---- Manual entry points ------------------------------------------------
   {
-    // Only its date-validation abort was covered before, so the clear could
-    // have been a no-op, or bounded to the first row, unnoticed.
     file: "Main.gs",
     name: "resyncAllRows no longer clears the exercise stamps",
     find: "  sheet.getRange(2, exerciseCol, dataRowCount, 1).setValues(blanks);",
@@ -994,7 +925,7 @@ const MUTATIONS = [
   {
     file: "Main.gs",
     name: "resyncAllRows no longer clears the weight stamps",
-    find: "  sheet.getRange(2, weightSyncedAtCol, dataRowCount, 1).setValues(blanks);",
+    find: "  sheet.getRange(2, weightCol, dataRowCount, 1).setValues(blanks);",
     replace: "",
   },
   {
@@ -1024,7 +955,7 @@ const MUTATIONS = [
     replace: "    const end = start + range.getNumRows() - 1;",
   },
   {
-    file: "Main.gs",
+    file: "Backstop.gs",
     name: "the backstop runs without holding the script lock",
     find:
       "  if (!lock.tryLock(LOCK_WAIT_MS)) {\n" +
@@ -1034,28 +965,19 @@ const MUTATIONS = [
     replace: "  lock.tryLock(LOCK_WAIT_MS);",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "a row whose Date cell moved since the snapshot is written anyway",
-    find: "    if (!liveDate || liveDate.getTime() !== row.date.getTime()) {",
-    replace: "    if (false) {",
+    find: "  if (!liveDate || liveDate.getTime() !== row.date.getTime()) {",
+    replace: "  if (false) {",
   },
   {
-    file: "Sheet.gs",
+    file: "DirtyRows.gs",
     name: "the trailing generation advance after the marker writes is dropped",
-    find:
-      "    weightRows,\n" +
-      "    weightSyncedAtCol,\n" +
-      "  });\n" +
-      "  markPendingDirty_();\n" +
-      "  return true;",
-    replace:
-      "    weightRows,\n" +
-      "    weightSyncedAtCol,\n" +
-      "  });\n" +
-      "  return true;",
+    find: "    weightRows,\n  });\n  markPendingDirty_();\n",
+    replace: "    weightRows,\n  });\n",
   },
   {
-    file: "HealthApi.gs",
+    file: "CivilTime.gs",
     name: "lookback dates step raw 24h intervals instead of noon-anchored days",
     find: "  const noonMs = localCivilToUtcMs_(tz, p.year, p.month, p.day, 12, 0).utcMs;",
     replace: "  const noonMs = nowMs;",
@@ -1083,58 +1005,200 @@ const MUTATIONS = [
     replace: "  if (false) {",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "an untracked datapoint from our own client is claimable as a foreign session",
-    find:
-      "  const candidates = Object.values(byName).filter(\n" +
-      "    (c) => !(c.googleWebClientId && ourClientIds[c.googleWebClientId]),\n" +
-      "  );",
-    replace: "  const candidates = Object.values(byName);",
+    find: "    if (excluded[c.name] || ourClientIds.has(c.googleWebClientId)) {",
+    replace: "    if (excluded[c.name]) {",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "the null-session group is timed from the row-level window instead of its own",
     find:
-      "        const w = groupEditWindow_(row, row.exerciseEditTimes, g.exercises);\n" +
-      "        groupTiming = resolveRowTiming_(\n" +
-      "          Object.assign({}, row, {\n" +
-      "            exerciseFirstEditedAt: w.first,\n" +
-      "            exercisesLastEditedAt: w.last,\n" +
-      "          }),\n" +
-      "          priorExercise,\n" +
-      "          null,\n" +
-      "        );",
-    replace: "        groupTiming = timing;",
+      "      exerciseFirstEditedAt: w.first,\n" +
+      "      exercisesLastEditedAt: w.last,\n",
+    replace: "",
   },
   {
-    file: "Main.gs",
+    file: "RowTiming.gs",
     name: "resolver intervals keep milliseconds the create serialization drops (idempotency churn)",
     find:
       "  exercise.startUtcMs = Math.floor(exercise.startUtcMs / 1000) * 1000;\n" +
       "  exercise.endUtcMs = Math.floor(exercise.endUtcMs / 1000) * 1000;",
     replace: "",
   },
-  // ---- Splitting a row across the day's app workouts ----------------------
+  // ---- Failed lookups, unreadable cells and permanent errors ---------------
+  {
+    file: "SyncRow.gs",
+    name: "the unattributed group takes a session datapoint's interval",
+    find: "  const prior = outsideSessions || onRowDate[0];",
+    replace: "  const prior = onRowDate[0];",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a group merged into an interval loses its exercises",
+    find: "      sameInterval.exercises = sameInterval.exercises.concat(g.exercises);\n",
+    replace: "",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "a failed session list reads as no session for an aligned row",
+    find: "    if (w.isAligned && listError) {",
+    replace: "    if (false) {",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "a failed session list holds rows that borrowed nothing",
+    find: "    if (w.isAligned && listError) {",
+    replace: "    if (listError) {",
+  },
+  {
+    file: "SyncPass.gs",
+    name: "a permanent session list failure retries unreported",
+    find: "      if (isPermanentError_(listError)) {",
+    replace: "      if (false) {",
+  },
+  {
+    file: "SyncPass.gs",
+    name: "a row held by a failed session list counts as synced",
+    find: "      if (synced && !listError) {",
+    replace: "      if (synced) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a failed read of the prior exercise recreates it",
+    find:
+      "        `${tag}: GET prior exercise ${name} failed; will retry next sync: ${err}`,\n" +
+      "      );\n" +
+      "      errors.push(err);",
+    replace:
+      "        `${tag}: GET prior exercise ${name} failed; will retry next sync: ${err}`,\n" +
+      "      );",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a prior exercise deleted in Health blocks the row",
+    find:
+      "      if (isNotFoundError_(err)) {\n" +
+      "        console.warn(\n" +
+      "          `${tag}: prior exercise",
+    replace:
+      "      if (false) {\n" +
+      "        console.warn(\n" +
+      "          `${tag}: prior exercise",
+  },
+  {
+    file: "SyncPass.gs",
+    name: "authorization is not checked before the pass",
+    find: "  getHealthAccessToken_();\n",
+    replace: "",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an unreadable weight deletes the datapoint",
+    find: "  if (row.hasWeightText) {",
+    replace: "  if (false) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "unreadable exercises delete the datapoint",
+    find: "  if (held || prior.errors.length > 0) {",
+    replace: "  if (prior.errors.length > 0) {",
+  },
+  {
+    file: "Parser.gs",
+    name: "a zero-rep entry counts as unreadable",
+    find: "filter((entry) => parseLine_(entry) === null);",
+    replace: "filter((entry) => !(parseLine_(entry) || {}).reps);",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "unreadable entries are not reported on edit",
+    find: "  toastUnreadable_(unreadable);",
+    replace: "  void unreadable;",
+  },
+  {
+    file: "HealthApi.gs",
+    name: "a 400 is not permanent",
+    find: "[400, 401, 403].indexOf(err.statusCode)",
+    replace: "[401, 403].indexOf(err.statusCode)",
+  },
+  {
+    file: "HealthApi.gs",
+    name: "a 401 is not permanent",
+    find: "[400, 401, 403].indexOf(err.statusCode)",
+    replace: "[400, 403].indexOf(err.statusCode)",
+  },
+  {
+    file: "HealthApi.gs",
+    name: "a 403 is not permanent",
+    find: "[400, 401, 403].indexOf(err.statusCode)",
+    replace: "[400, 401].indexOf(err.statusCode)",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a permanent error retries unreported",
+    find: "    if (permanentError) {",
+    replace: "    if (false) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a permanent delete failure retries unreported",
+    find: "      errors.push(err);\n      remaining.push(name);",
+    replace:
+      "      errors.push(new Error(String(err)));\n" +
+      "      remaining.push(name);",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a permanent weight read failure retries unreported",
+    find: "    return { errors: [err], names, sampleTime: null };",
+    replace: "    return { errors: [], names, sampleTime: null };",
+  },
+  {
+    file: "Backstop.gs",
+    name: "the cleared-rows stop is not reported",
+    find: "    if (stale.error) {",
+    replace: "    if (false) {",
+  },
   {
     file: "Main.gs",
+    name: "a date violation shows no toast on edit",
+    find: "    toast_(`Nothing syncs until the dates are fixed: ${violation}`, 30);\n",
+    replace: "",
+  },
+  {
+    file: "Sheet.gs",
+    name: "setup adds columns to a tab that is not the workout log",
+    find: "  if (missing.length > 0) {",
+    replace: "  if (false) {",
+  },
+  {
+    file: "Sheet.gs",
+    name: "setup does not widen a full tab",
+    find: "      if (col > sheet.getMaxColumns()) {",
+    replace: "      if (false) {",
+  },
+  // ---- Splitting a row across the day's app workouts ----------------------
+  {
+    file: "ForeignMatch.gs",
     name: "an exercise is attributed by its last edit instead of its first",
     find: "    const first = (times && times.first) || fallbackFirstEdit;",
     replace: "    const first = (times && times.last) || fallbackFirstEdit;",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "the row-level first-edit fallback is dropped (rows without per-exercise times stop aligning)",
     find: "    const first = (times && times.first) || fallbackFirstEdit;",
     replace: "    const first = times && times.first;",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "a session that caught no sendable exercise still produces a datapoint",
     find: "  return groups.filter((g) => hasSendableExercises_(g.exercises));",
     replace: "  return groups;",
   },
   {
-    file: "Main.gs",
+    file: "ForeignMatch.gs",
     name: "a row claims only its best-overlap session instead of every overlapping one",
     find: "      if (overlap > 0) {\n        claimed.push(c);\n        candidates.splice(i, 1);\n      }",
     replace:
@@ -1144,34 +1208,141 @@ const MUTATIONS = [
       "      }",
   },
   {
-    file: "Main.gs",
+    file: "SyncRow.gs",
     name: "priors are matched to targets positionally instead of by content",
     find:
-      "        (p) =>\n" +
-      "          !claimedPriors[p.name] &&\n" +
-      "          exerciseUnchanged_(p.dp, t.startUtcMs, t.endUtcMs, t.notes),",
-    replace: "        (p) => !claimedPriors[p.name],",
+      "        !claimed.has(p.name) &&\n" +
+      "        exerciseUnchanged_(\n" +
+      "          p.dp,\n" +
+      "          t.interval.startUtcMs,\n" +
+      "          t.interval.endUtcMs,\n" +
+      "          t.notes,\n" +
+      "        ),",
+    replace: "        !claimed.has(p.name),",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a datapoint recorded for another day still times the row after its Date is corrected",
+    find: "  const onRowDate = priors.filter((p) => priorIsOnRowDate_(row, p.dp));",
+    replace: "  const onRowDate = priors;",
+  },
+  {
+    file: "RowTiming.gs",
+    name: "a borrowed session that starts just after midnight is moved",
+    find: "  if (!first || !row.exercisesLastEditedAt) {\n    return false;",
+    replace: "  if (first || !first) {\n    return false;",
+  },
+  {
+    file: "RowTiming.gs",
+    name: "a datapoint near the edits belongs even when the first edit is not on the row's Date",
+    find: "    ymd(first) !== rowDay &&\n    recordedDay_(first, i.startUtcOffset) !== rowDay",
+    replace: "    false",
+  },
+  {
+    file: "RowTiming.gs",
+    name: "the first edit's day is read only in the script time zone",
+    find: "    ymd(first) !== rowDay &&\n    recordedDay_(first, i.startUtcOffset) !== rowDay",
+    replace: "    ymd(first) !== rowDay",
+  },
+  {
+    file: "RowTiming.gs",
+    name: "the first edit's day is read only at the datapoint's offset",
+    find: "    ymd(first) !== rowDay &&\n    recordedDay_(first, i.startUtcOffset) !== rowDay",
+    replace: "    recordedDay_(first, i.startUtcOffset) !== rowDay",
+  },
+  {
+    file: "RowTiming.gs",
+    name: "a datapoint outside the row's match window belongs to the row",
+    find: "    new Date(i.startTime).getTime() < windowEnd &&\n    new Date(i.endTime).getTime() > windowStart",
+    replace: "    windowEnd > windowStart",
+  },
+  {
+    file: "CivilTime.gs",
+    name: "a datapoint's day is read in the script time zone instead of at its own offset",
+    find: "  return utcOffset\n",
+    replace: "  return !utcOffset && utcOffset\n",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a weight recorded for another day is patched in place after the Date is corrected",
+    find: "    if (day !== null && day !== ymd(row.date)) {",
+    replace: "    if (false) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a weight whose sampleTime could not be read is deleted and recreated",
+    find: "    if (day !== null && day !== ymd(row.date)) {",
+    replace: "    if (day !== ymd(row.date)) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a moved weight is created although its old datapoint could not be deleted",
+    find: "  return remaining.length > 0\n    ? { errors, ids: remaining }\n    : createRowWeight_(tag, persistIds, timing, bodyweight);",
+    replace:
+      "  return errors && remaining\n    ? createRowWeight_(tag, persistIds, timing, bodyweight)\n    : null;",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a Date corrected while the row was syncing is stamped synced",
+    find: "  if (rowHasMoved_(tag, cols.dateCol, row)) {\n    return { exerciseStamped: false, weightStamped: false };",
+    replace:
+      "  if (false) {\n    return { exerciseStamped: false, weightStamped: false };",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "clearing a Date marks the row",
+    find: "        if (!isBlankCell_(v)) {\n          dateRows.add(rowNum);\n        }",
+    replace: "        dateRows.add(rowNum);",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "a Date edit marks an exercise phase with nothing recorded",
+    find: "      if (ids.exercise.length > 0) {",
+    replace: "      if (ids) {",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "a Date edit marks a weight phase with nothing recorded",
+    find: "      if (ids.weight.length > 0) {",
+    replace: "      if (ids) {",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "a Date edit leaves the recorded exercise stamped synced",
+    find: "    updateRows_(sheet, cols.exerciseSyncedAtCol, marks.redated.exercise, clear);\n",
+    replace: "",
+  },
+  {
+    file: "DirtyRows.gs",
+    name: "a Date edit leaves the recorded weight stamped synced",
+    find: "    updateRows_(sheet, cols.weightSyncedAtCol, marks.redated.weight, clear);\n",
+    replace: "",
+  },
+  {
+    file: "Backstop.gs",
+    name: "the mass-deletion bound counts a row cleared in both phases twice",
+    find: "  const staleCount = new Set(exerciseRowNums.concat(weightRowNums)).size;",
+    replace:
+      "  const staleCount = exerciseRowNums.length + weightRowNums.length;",
   },
 ];
 
-// Run the suite once; true when it reported at least one failure.
+// Run the suite once; true when it failed. run.js exits non-zero on any failure.
 function suiteFails() {
   try {
-    const out = execFileSync("node", [path.join(root, "test", "run.js")], {
+    execFileSync("node", [path.join(root, "test", "run.js")], {
       cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
     });
-    return /^FAIL /m.test(out);
+    return false;
   } catch {
-    // Non-zero exit means the suite failed.
     return true;
   }
 }
 
 function run() {
-  // Without this the whole report is a lie: an already-red suite "catches"
-  // every mutation trivially and reports 100% while pinning nothing.
+  // An already-red suite "catches" every mutation, so the report would show
+  // 100% while pinning nothing.
   if (suiteFails()) {
     console.error(
       "Baseline suite is already failing. Fix `npm test` first; until it is green" +
@@ -1209,20 +1380,16 @@ function run() {
   }
 
   const survivors = [];
-  try {
-    MUTATIONS.forEach((m, i) => {
-      write(m.file, read(m.file).replace(m.find, m.replace));
-      const caught = suiteFails();
-      write(m.file, read(m.file));
-      const label = `[${i + 1}/${MUTATIONS.length}] ${m.file}: ${m.name}`;
-      console.log(`${caught ? "caught   " : "SURVIVED "} ${label}`);
-      if (!caught) {
-        survivors.push(label);
-      }
-    });
-  } finally {
-    Object.keys(originals).forEach((f) => write(f, originals[f]));
-  }
+  MUTATIONS.forEach((m, i) => {
+    write(m.file, read(m.file).replace(m.find, m.replace));
+    const caught = suiteFails();
+    write(m.file, read(m.file));
+    const label = `[${i + 1}/${MUTATIONS.length}] ${m.file}: ${m.name}`;
+    console.log(`${caught ? "caught   " : "SURVIVED "} ${label}`);
+    if (!caught) {
+      survivors.push(label);
+    }
+  });
 
   console.log(
     `\n${MUTATIONS.length} mutations: ${MUTATIONS.length - survivors.length} caught, ` +

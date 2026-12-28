@@ -8,7 +8,7 @@ function getHealthService() {
         HEALTH_OAUTH_CLIENT_ID_KEY
       } and ${
         HEALTH_OAUTH_CLIENT_SECRET_KEY
-      }, then run "Authorize Health API" from the Sync menu.`,
+      }, then use Sync ▸ Authorize Health API.`,
     );
   }
   return OAuth2.createService(HEALTH_SERVICE_NAME)
@@ -41,14 +41,9 @@ function healthAuthCallback(request) {
 function getHealthAccessToken_() {
   const service = getHealthService();
   if (!service.hasAccess()) {
-    const authUrl = service.getAuthorizationUrl();
     throw new Error(
-      `Health API not authorized. Open this URL in a browser signed into the target Google account: ${authUrl}`,
+      "Health API not authorized. Use Sync ▸ Authorize Health API.",
     );
   }
   return service.getAccessToken();
-}
-
-function resetHealthAuth() {
-  getHealthService().reset();
 }

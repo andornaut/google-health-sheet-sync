@@ -10,7 +10,6 @@
     "prepare": "husky",
     "login": "clasp login",
     "deploy": "clasp push",
-    "pull": "clasp pull",
     "open": "clasp open-script",
     "test": "node test/run.js",
     "lint": "prettier --check . && eslint --max-warnings 0 . && tsc --noEmit -p jsconfig.json",

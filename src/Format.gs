@@ -1,18 +1,14 @@
-// Natural-language phrasing mirroring Fitbit-originated Strength Training
-// notes ("Bench press, 190 lbs, 5 sets of 5"), which the Google Health UI
-// evidently parses to render the in-app "Workout summary" card. The API
-// itself has no structured slot for per-set strength data
-// (Exercise.exerciseMetadata only carries hasGps / poolLengthMillimeters),
-// so the notes field is the only lever we have.
+// Natural-language phrasing in the style of Fitbit's own Strength Training
+// notes ("Bench press, 190 lbs, 5 sets of 5"), which the Google Health app
+// summarizes into the session's card. The API has no structured slot for
+// per-set strength data (Exercise.exerciseMetadata only carries hasGps /
+// poolLengthMillimeters), so `notes` is the only channel.
 //
-// Each entry is terminated with a period and the duration is its own sentence
-// on its own line. Commas are already the FIELD delimiter within an entry
-// ("Bench press, 190 lbs, 5 sets of 5"), so newlines alone carrying the item
-// boundary makes the whole blob ambiguous anywhere the pipeline collapses
-// whitespace: entry boundaries become indistinguishable from field boundaries.
-// A period survives that collapse and outranks the commas. It also keeps the
-// duration from reading as a fourth attribute of the last exercise, which is
-// how a glued ", 30 minute session" suffix parses.
+// Each entry ends with a period, and the duration is its own sentence on its
+// own line. Commas separate the fields WITHIN an entry, so if newlines alone
+// separated the entries, anything that collapses whitespace would make entry
+// and field boundaries indistinguishable. A trailing ", 30 minute session"
+// would likewise read as a fourth attribute of the last exercise.
 function buildNotes(durationMs, parsedExercises) {
   const lines = [];
   for (const ex of parsedExercises) {

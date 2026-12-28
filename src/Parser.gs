@@ -1,19 +1,22 @@
-function parseExerciseCell(raw) {
+function splitCellEntries_(raw) {
   if (raw === null || raw === undefined) {
     return [];
   }
-  const text = String(raw).trim();
-  if (text === "") {
-    return [];
-  }
+  return String(raw)
+    .split(/[\r\n,;]+/)
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+}
 
+// The entries of an exercise cell that the grammar rejects. Zero-rep and
+// zero-set entries are readable, so they are not listed.
+function unreadableEntries_(raw) {
+  return splitCellEntries_(raw).filter((entry) => parseLine_(entry) === null);
+}
+
+function parseExerciseCell(raw) {
   const entries = [];
-  const parts = text.split(/[\r\n,;]+/);
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (trimmed === "") {
-      continue;
-    }
+  for (const trimmed of splitCellEntries_(raw)) {
     const entry = parseLine_(trimmed);
     if (entry === null) {
       console.warn(`Parser: could not parse "${trimmed}"`);
@@ -85,16 +88,15 @@ function parseBodyweight(raw) {
   if (!Number.isFinite(n)) {
     return null;
   }
-  // Reject implausible values (likely typos, e.g. 1850 for 185.0). Returning
-  // null treats the cell as no-bodyweight rather than syncing a bad value.
+  // Implausible values are likely mis-entries. null keeps the value from being
+  // sent, while the cell's text still keeps an existing datapoint (see
+  // syncWeight_).
   if (n > MAX_BODYWEIGHT_LB) {
     console.warn(
       `Parser: ignoring implausible bodyweight "${text}" (> ${MAX_BODYWEIGHT_LB} lb)`,
     );
     return null;
   }
-  // Reject sub-floor values (likely a rep/set count typed into the Weight
-  // column, e.g. "5"). Treat as no-bodyweight rather than syncing it.
   if (n < MIN_BODYWEIGHT_LB) {
     console.warn(
       `Parser: ignoring implausible bodyweight "${text}" (< ${MIN_BODYWEIGHT_LB} lb)`,

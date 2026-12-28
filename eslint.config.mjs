@@ -35,7 +35,7 @@ const sharedScope = () => {
 
 // The services Apps Script puts in scope. Listed rather than taken wholesale
 // from a plugin, so reaching for a service this project has never used says so.
-// The three the test harness swaps out are still real globals here: it assigns
+// The ones the test harness swaps out are still real globals here: it assigns
 // them through globalThis, which is a property write, not a redeclaration.
 const appsScriptGlobals = {
   CacheService: "readonly",
@@ -57,13 +57,9 @@ export default [
   },
   js.configs.recommended,
   // The Apps Script sources and the suites that run against them. `.gs` is
-  // JavaScript under another extension, so it has to be named: eslint reads
-  // `.js` and nothing else unless told.
-  //
-  // A caught error goes unreported because swallowing it is the point: the UI
-  // calls fail outside a spreadsheet and the suites carry on. A stub argument
-  // prefixed with `_` is declared to match the arity of the function it stands
-  // in for, which is what makes it a stub.
+  // JavaScript under another extension, so it has to be named for eslint to
+  // lint it. An argument prefixed with `_` is unused on purpose: a stub
+  // declares it to match the arity of the function it stands in for.
   {
     files: ["src/**/*.gs", "test/**/*.gs"],
     languageOptions: {
@@ -87,8 +83,8 @@ export default [
       "no-unused-vars": ["error", { argsIgnorePattern: "^_", vars: "local" }],
     },
   },
-  // The local test runner, which Apps Script never loads: `.claspignore` keeps
-  // both out of `clasp push` because they use CommonJS `require`.
+  // The local test runner and the mutation check. Both use CommonJS `require`,
+  // and `.claspignore` keeps them out of `clasp push`.
   {
     files: ["test/run.js", "test/mutate.js"],
     languageOptions: {
@@ -103,11 +99,9 @@ export default [
       ...toolingRules,
     },
   },
-  // test/mutate.js only. Its mutation specs hold excerpts matched against the
-  // sources verbatim, so wrapping one stops it matching and the mutation it
-  // describes silently stops being tested. Scoped to this file rather than the
-  // repository, and to strings rather than to max-len, so a long line of code
-  // here is still reported.
+  // test/mutate.js only. Its mutation specs hold excerpts that must match the
+  // sources verbatim, so they cannot be wrapped to fit max-len. Scoped to this
+  // file, and to strings, so a long line of code here is still reported.
   //
   // no-template-curly-in-string is off for the same reason: the sources use
   // template literals, so an excerpt quoting one holds a literal `${...}` that
