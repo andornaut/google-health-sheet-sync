@@ -31,7 +31,7 @@
     "lint-staged": "^17.7.0",
     "markdownlint-cli2": "0.24.2",
     "prettier": "^3.10.3",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "markdownlint-cli2@0.24.2": {
