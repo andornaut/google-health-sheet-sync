@@ -236,9 +236,7 @@ function resolveRowTiming_(row, priorExercise, foreignInterval) {
   // Whole seconds, which is what createExerciseAt serializes. Edit timestamps
   // and foreign intervals can carry milliseconds, so without the floor a target
   // never equals the GET-back of the datapoint created from the same inputs,
-  // and every backstop re-review would delete and recreate an identical
-  // datapoint. Rapid recreates on one interval can also leave the session
-  // without a card in the Health app.
+  // and every backstop re-review would rewrite an identical datapoint.
   exercise.startUtcMs = Math.floor(exercise.startUtcMs / 1000) * 1000;
   exercise.endUtcMs = Math.floor(exercise.endUtcMs / 1000) * 1000;
 

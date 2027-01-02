@@ -4,6 +4,8 @@ function runSyncRowTests() {
 
 function syncRowTests_({
   COL,
+  EX_A,
+  EX_B,
   HEADERS,
   NO_FOREIGN,
   PROPS,
@@ -11,7 +13,9 @@ function syncRowTests_({
   WT_A,
   cell,
   eq,
+  httpError,
   ok,
+  priorDp,
   record,
   reset,
   resetGrid,
@@ -230,6 +234,7 @@ function syncRowTests_({
     "syncDirtyRows leaves the exercise phase unstamped when a prior delete fails",
     () => {
       const eName = "users/me/dataTypes/exercise/dataPoints/E1";
+      const surplus = "users/me/dataTypes/exercise/dataPoints/E0";
       reset([
         [
           "2026-01-15",
@@ -237,7 +242,7 @@ function syncRowTests_({
           "135x5x3",
           "",
           "SYNC",
-          JSON.stringify([eName]),
+          JSON.stringify([eName, surplus]),
           "",
           "",
           "",
@@ -255,16 +260,17 @@ function syncRowTests_({
             throw new Error("simulated delete failure");
           },
           getDataPoint: () => ({}),
+          updateExerciseAt: () => true,
         }),
         () => syncDirtyRows(0),
       );
       eq(r.ok, 0, "the row did not sync");
       eq(r.errors, 1, "the failure is counted");
-      eq(created, 0, "a failed delete blocks the recreate");
+      eq(created, 0, "nothing created");
       eq(cell("Exercise Synced At"), "", "no stamp on a failed delete");
       eq(
         cell("Created Health IDs"),
-        JSON.stringify([eName]),
+        JSON.stringify([eName, surplus]),
         "the undeleted id stays tracked so the next pass retries it",
       );
     },
@@ -354,57 +360,142 @@ function syncRowTests_({
     },
   );
 
-  t("syncDirtyRows recreates the exercise datapoint when notes changed", () => {
-    const startMs = Date.UTC(2026, 0, 15, 17, 0, 0);
-    const endMs = Date.UTC(2026, 0, 15, 17, 30, 0);
-    const priorName = "users/me/dataTypes/exercise/dataPoints/E1";
-    // Prior notes describe a different set/rep scheme than the current cell.
-    reset([
-      [
-        "2026-01-15",
-        "",
-        "135x5x3",
-        "",
-        "SYNC",
-        JSON.stringify([priorName]),
-        "",
-        "",
-        "",
-        "",
-      ],
-    ]);
-    const calls = [];
-    const r = withStubs(
-      Object.assign({}, NO_FOREIGN, {
-        createExerciseAt: () => {
-          calls.push(["create"]);
-          return "users/me/dataTypes/exercise/dataPoints/E2";
-        },
-        deleteDataPointsByName: (names) => {
-          calls.push(["delete", names.slice()]);
-        },
-        getDataPoint: () => ({
-          exercise: {
-            interval: {
-              endTime: new Date(endMs).toISOString(),
-              startTime: new Date(startMs).toISOString(),
+  const dirtyRow = (ids) => [
+    JAN15_NOON_EST,
+    "",
+    "135x5x3",
+    "",
+    "SYNC",
+    JSON.stringify(ids),
+    "",
+    "",
+    "",
+    "",
+  ];
+
+  t(
+    "syncDirtyRows edits the exercise datapoint in place when notes changed",
+    () => {
+      const startMs = Date.UTC(2026, 0, 15, 17, 0, 0);
+      const endMs = Date.UTC(2026, 0, 15, 17, 30, 0);
+      const priorName = "users/me/dataTypes/exercise/dataPoints/E1";
+      // Prior notes describe a different set/rep scheme than the current cell.
+      reset([
+        [
+          "2026-01-15",
+          "",
+          "135x5x3",
+          "",
+          "SYNC",
+          JSON.stringify([priorName]),
+          "",
+          "",
+          "",
+          "",
+        ],
+      ]);
+      const calls = [];
+      const r = withStubs(
+        Object.assign({}, NO_FOREIGN, {
+          createExerciseAt: () => {
+            calls.push(["create"]);
+            return "users/me/dataTypes/exercise/dataPoints/E2";
+          },
+          deleteDataPointsByName: (names) => {
+            calls.push(["delete", names.slice()]);
+          },
+          getDataPoint: () => ({
+            exercise: {
+              interval: {
+                endTime: new Date(endMs).toISOString(),
+                startTime: new Date(startMs).toISOString(),
+              },
+              notes: "Bench, 999 lbs, 1 set of 1",
             },
-            notes: "Bench, 999 lbs, 1 set of 1",
+          }),
+          updateExerciseAt: (name) => {
+            calls.push(["edit", name]);
+            return true;
           },
         }),
-      }),
+        () => syncDirtyRows(0),
+      );
+      eq(r.ok, 1, "row counted ok");
+      eq(calls, [["edit", priorName]]);
+      eq(
+        cell("Created Health IDs"),
+        JSON.stringify([priorName]),
+        "resource name preserved",
+      );
+    },
+  );
+
+  t("an edit that Health did not apply is replaced", () => {
+    reset([dirtyRow([EX_A])]);
+    const out = record(
+      {
+        getDataPoint: () => priorDp(0, 1000, "old"),
+        updateExerciseAt: () => false,
+      },
       () => syncDirtyRows(0),
     );
-    eq(r.ok, 1, "row counted ok");
     eq(
-      calls,
-      [["delete", [priorName]], ["create"]],
-      "deletes old then creates new",
+      out.calls.map((c) => (c.create ? "create" : c)),
+      [`delete:${EX_A}`, "create"],
+    );
+    eq(out.result.ok, 1);
+  });
+
+  t("a failed edit keeps every id and creates nothing", () => {
+    reset([dirtyRow([EX_A, EX_B])]);
+    const out = record(
+      {
+        getDataPoint: () => priorDp(0, 1000, "old"),
+        updateExerciseAt: () => {
+          throw httpError(503);
+        },
+      },
+      () => syncDirtyRows(0),
+    );
+    eq(out.calls, [], "nothing deleted or created");
+    eq(out.result.errors, 1);
+    eq(cell("Exercise Synced At"), "", "stays dirty");
+    eq(cell("Created Health IDs"), JSON.stringify([EX_A, EX_B]));
+  });
+
+  t("assignEdits_ prefers the datapoint with the same start", () => {
+    const spare = (name, startMs) => ({
+      dp: priorDp(startMs, startMs + 1000, ""),
+      name,
+    });
+    const target = (startUtcMs) => ({ interval: { startUtcMs } });
+    const assigned = (spares, targets) => {
+      const { edits, toCreate } = assignEdits_(spares, targets);
+      return [
+        edits.map((e) => [e.name, e.target.interval.startUtcMs]),
+        toCreate.map((c) => c.interval.startUtcMs),
+      ];
+    };
+    eq(
+      assigned(
+        [spare("a", 1000), spare("b", 2000)],
+        [target(3000), target(1000)],
+      ),
+      [
+        [
+          ["b", 3000],
+          ["a", 1000],
+        ],
+        [],
+      ],
     );
     eq(
-      cell("Created Health IDs"),
-      JSON.stringify(["users/me/dataTypes/exercise/dataPoints/E2"]),
-      "new resource name recorded",
+      assigned(
+        [spare("a", 1000), spare("a", 1000)],
+        [target(1000), target(2000)],
+      ),
+      [[["a", 1000]], [2000]],
+      "a name listed twice is edited once",
     );
   });
 

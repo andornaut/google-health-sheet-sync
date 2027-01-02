@@ -360,7 +360,25 @@ function createExerciseAt(
   notes,
 ) {
   const url = `${HEALTH_API_BASE}/users/me/dataTypes/exercise/dataPoints`;
-  const payload = {
+  const payload = exercisePayload_(
+    buildIntervalFromUtc_(
+      startUtcMs,
+      startOffsetSeconds,
+      endUtcMs,
+      endOffsetSeconds,
+    ),
+    notes,
+  );
+  return createdNameOrThrow_(
+    "createExerciseAt",
+    httpJson_("POST", url, payload),
+  );
+}
+
+// The body of an exercise create or PATCH. A PATCH without a recordingMethod
+// resets it to UNKNOWN (measured 2027-01-02).
+function exercisePayload_(interval, notes) {
+  return {
     dataSource: { recordingMethod: "MANUAL" },
     exercise: {
       // No activeDuration: the server computes it from the interval and ignores
@@ -370,18 +388,34 @@ function createExerciseAt(
       // the client's value and derives the card's title from exerciseType
       // (confirmed by the Health API team in 2026-08).
       exerciseType: "STRENGTH_TRAINING",
-      interval: buildIntervalFromUtc_(
-        startUtcMs,
-        startOffsetSeconds,
-        endUtcMs,
-        endOffsetSeconds,
-      ),
+      interval,
       notes,
     },
   };
-  return createdNameOrThrow_(
-    "createExerciseAt",
-    httpJson_("POST", url, payload),
+}
+
+// Change an exercise datapoint's interval and notes in place, which keeps its
+// resource name. Returns whether a read shows the change: until December 2026
+// the API answered 200 and left `notes` as they were.
+function updateExerciseAt(name, interval, notes) {
+  httpJson_(
+    "PATCH",
+    `${HEALTH_API_BASE}/${toMeName_(name)}`,
+    exercisePayload_(
+      buildIntervalFromUtc_(
+        interval.startUtcMs,
+        interval.startOffsetSeconds,
+        interval.endUtcMs,
+        interval.endOffsetSeconds,
+      ),
+      notes,
+    ),
+  );
+  return exerciseUnchanged_(
+    getDataPoint(name),
+    interval.startUtcMs,
+    interval.endUtcMs,
+    notes,
   );
 }
 
@@ -399,15 +433,16 @@ function createWeightAt(sampleUtcMs, sampleOffsetSeconds, lbs) {
   return createdNameOrThrow_("createWeightAt", httpJson_("POST", url, payload));
 }
 
-// Update a weight datapoint's weightGrams in place, which keeps its createTime,
-// dataSource and resource name. The body MUST include sampleTime: the API
-// answers any PATCH body without it with 500 INTERNAL. The caller passes the
-// value it read from a GET, so the sample time does not change. `name` is
-// omitted because the URL identifies the resource (AIP-134).
+// Update a weight datapoint in place, which keeps its createTime and resource
+// name. The body MUST include sampleTime: the API answers any PATCH body without
+// it with 500 INTERNAL. It must also include the recordingMethod, which is
+// otherwise reset to UNKNOWN (measured 2027-01-02). `name` is omitted because
+// the URL identifies the resource (AIP-134).
 function patchWeight(name, sampleTime, lbs) {
   const url = `${HEALTH_API_BASE}/${toMeName_(name)}`;
   const grams = Math.round(lbs * GRAMS_PER_LB);
   const payload = {
+    dataSource: { recordingMethod: "MANUAL" },
     weight: { sampleTime, weightGrams: grams },
   };
   httpJson_("PATCH", url, payload);

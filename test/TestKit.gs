@@ -159,6 +159,15 @@ function buildHealthFixtures_() {
           patchWeight: () => {
             calls.push("patchWeight");
           },
+          updateExerciseAt: (name, { endUtcMs, startUtcMs }, notes) => {
+            calls.push({
+              edit: name,
+              end: endUtcMs,
+              notes,
+              start: startUtcMs,
+            });
+            return true;
+          },
         },
         stubs,
       ),

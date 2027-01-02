@@ -5,7 +5,7 @@
 // No debounce: onEdit syncs immediately and the poll/backstop retry, so a phase
 // is ready as soon as it is dirty. There is no "still typing" wait; a poll
 // firing mid-burst just re-pushes current state, and the idempotent exercise
-// re-sync (syncOneRow_) skips the recreate when nothing changed.
+// re-sync (syncOneRow_) skips the edit when nothing changed.
 function selectReadyRows_(rows) {
   return rows
     .map((row) => ({

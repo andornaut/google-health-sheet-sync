@@ -1,9 +1,8 @@
 // True when an existing exercise datapoint (the GET response) already carries
-// the target interval and notes, so a re-sync can skip the delete+recreate and
-// keep its resource name (no churn). Compares interval start/end in absolute ms
-// (the offsets are derived from the same instants, so ms equality suffices) and
-// the notes string exactly. A missing interval/endpoint counts as changed so
-// the row recreates. Pure (no API/sheet access).
+// the target interval and notes, so a re-sync can skip the edit. Compares
+// interval start/end in absolute ms (the offsets are derived from the same
+// instants, so ms equality suffices) and the notes string exactly. A missing interval/endpoint counts as changed so
+// the row edits it. Pure (no API/sheet access).
 function exerciseUnchanged_(
   prior,
   targetStartUtcMs,
@@ -117,12 +116,10 @@ function readPriorWeight_(tag, names) {
   }
 }
 
-// PATCH the row's weight datapoint in place. Preserves sampleTime (echoed back
-// from the prior GET: the API rejects PATCH bodies without it), createTime,
-// dataSource and the resource name, so Created Health IDs doesn't churn.
-// Returns the errors.
-function patchPriorWeight_(tag, prior, bodyweight) {
-  if (!prior.sampleTime) {
+// PATCH the row's weight datapoint in place, at `sampleTime`, so Created Health
+// IDs doesn't churn. Returns the errors.
+function patchPriorWeight_(tag, prior, sampleTime, bodyweight) {
+  if (!sampleTime) {
     const reason =
       prior.errors.length > 0
         ? "prior weight GET failed"
@@ -132,7 +129,7 @@ function patchPriorWeight_(tag, prior, bodyweight) {
     return [new Error(message)];
   }
   try {
-    patchWeight(prior.names[0], prior.sampleTime, bodyweight);
+    patchWeight(prior.names[0], sampleTime, bodyweight);
     console.info(`${tag}: patchWeight(${bodyweight} lb) -> ${prior.names[0]}`);
     return [];
   } catch (err) {
@@ -164,17 +161,6 @@ function createRowWeight_(tag, persistIds, timing, bodyweight) {
   }
 }
 
-// Replace weight datapoints recorded for another day than the row's Date. A
-// PATCH keeps sampleTime, so it cannot move them. One that could not be deleted
-// blocks the create, so the row does not end up holding both. Returns
-// { errors, ids }.
-function moveRowWeight_(tag, persistIds, timing, names, bodyweight) {
-  const { errors, remaining } = deletePriorDataPoints_(tag, "weight", names);
-  return remaining.length > 0
-    ? { errors, ids: remaining }
-    : createRowWeight_(tag, persistIds, timing, bodyweight);
-}
-
 // Weight phase: reconcile the row's weight datapoint with its bodyweight.
 // Returns { errors, ids }, where `ids` are the weight names the row now tracks.
 function syncWeight_(tag, persistIds, timing, prior, row) {
@@ -189,17 +175,15 @@ function syncWeight_(tag, persistIds, timing, prior, row) {
     // Date was corrected. An unread sampleTime has no day and is not moved.
     const { physicalTime, utcOffset } = prior.sampleTime || {};
     const day = recordedDay_(physicalTime, utcOffset);
-    if (day !== null && day !== ymd(row.date)) {
-      return moveRowWeight_(
-        tag,
-        persistIds,
-        timing,
-        prior.names,
-        row.bodyweight,
-      );
-    }
+    const isOnOtherDay = day !== null && day !== ymd(row.date);
+    const sampleTime = isOnOtherDay
+      ? buildSampleTimeFromUtc_(
+          timing.weight.utcMs,
+          timing.weight.offsetSeconds,
+        )
+      : prior.sampleTime;
     return {
-      errors: patchPriorWeight_(tag, prior, row.bodyweight),
+      errors: patchPriorWeight_(tag, prior, sampleTime, row.bodyweight),
       ids: prior.names,
     };
   }
@@ -336,13 +320,12 @@ function exerciseTargets_(sessions, priors, row, groups) {
 }
 
 // Split targets into those an existing datapoint already satisfies (returned as
-// the kept names) and those to create. Priors are matched by CONTENT, not by
-// position: a row can hold several, and a recreate gives a new resource name,
-// so there is no stable ordering to match on. Each prior is claimed at most
-// once. Pure.
+// the kept names) and those still to write. Priors are matched by CONTENT, not
+// by position: a row can hold several, in no stable order. Each prior is claimed
+// at most once. Pure.
 function matchTargetsToPriors_(priors, targets) {
   const claimed = new Set();
-  const toCreate = [];
+  const unmatched = [];
   targets.forEach((t) => {
     const match = priors.find(
       (p) =>
@@ -357,10 +340,64 @@ function matchTargetsToPriors_(priors, targets) {
     if (match) {
       claimed.add(match.name);
     } else {
-      toCreate.push(t);
+      unmatched.push(t);
     }
   });
-  return { keptNames: Array.from(claimed), toCreate };
+  return { keptNames: Array.from(claimed), unmatched };
+}
+
+// Assign each target a spare prior datapoint to edit into it: one with the same
+// start if there is one, so that an entry whose notes changed stays where it is,
+// else any. Returns { edits, toCreate }, with `toCreate` the targets left over.
+// Pure.
+function assignEdits_(spares, targets) {
+  const spareByName = new Map(spares.map((p) => [p.name, p.dp]));
+  const edits = new Map();
+  const assign = (target, name) => {
+    if (name) {
+      spareByName.delete(name);
+      edits.set(target, name);
+    }
+  };
+  targets.forEach((t) => {
+    const sameStart = Array.from(spareByName).find(([, dp]) => {
+      const i = dp && dp.exercise && dp.exercise.interval;
+      return i && new Date(i.startTime).getTime() === t.interval.startUtcMs;
+    });
+    assign(t, sameStart && sameStart[0]);
+  });
+  targets
+    .filter((t) => !edits.has(t))
+    .forEach((t) => assign(t, spareByName.keys().next().value));
+  return {
+    edits: targets
+      .filter((t) => edits.has(t))
+      .map((target) => ({ name: edits.get(target), target })),
+    toCreate: targets.filter((t) => !edits.has(t)),
+  };
+}
+
+// Edit prior datapoints into their targets, stopping at the first failure.
+// Returns { editedNames, errors, unapplied }, with `unapplied` the targets whose
+// edit the API accepted without applying it.
+function editExercises_(tag, edits) {
+  const editedNames = [];
+  const unapplied = [];
+  for (const { name, target } of edits) {
+    try {
+      if (updateExerciseAt(name, target.interval, target.notes)) {
+        editedNames.push(name);
+        console.info(`${tag}: updateExerciseAt -> ${name}`);
+      } else {
+        unapplied.push(target);
+        console.warn(`${tag}: edit not applied; will recreate ${name}`);
+      }
+    } catch (err) {
+      console.error(`${tag}: updateExerciseAt failed (${name}): ${err}`);
+      return { editedNames, errors: [err], unapplied };
+    }
+  }
+  return { editedNames, errors: [], unapplied };
 }
 
 // The error for a create that returned a datapoint the row already tracks: the
@@ -412,12 +449,9 @@ function createExercises_(tag, persistIds, trackedIds, targets) {
 // none. Returns { errors, ids, sessionNames }: the exercise names the row now
 // tracks and the foreign sessions it borrowed.
 //
-// Delete and recreate rather than PATCH: an exercise PATCH applies only
-// `interval`. It returns 200 done:true and leaves `notes`, the field a row edit
-// changes, as they were (measured 2026-08-19), so the row would be stamped
-// synced while Health kept the old text. A target whose interval and notes
-// already match an existing datapoint keeps it, so an unchanged re-sync costs
-// only the prior GETs.
+// A target that an existing datapoint already matches keeps it, so an unchanged
+// re-sync costs only the prior GETs. The others edit the datapoints left over,
+// and only then are surplus ones deleted and missing ones created.
 function reconcileExercises_(
   tag,
   persistIds,
@@ -442,13 +476,22 @@ function reconcileExercises_(
     );
   }
 
-  const { keptNames, toCreate } = matchTargetsToPriors_(priors, targets);
+  const { keptNames, unmatched } = matchTargetsToPriors_(priors, targets);
   if (keptNames.length > 0) {
     console.info(
-      `${tag}: ${keptNames.length} exercise datapoint(s) unchanged; skip recreate`,
+      `${tag}: ${keptNames.length} exercise datapoint(s) unchanged; skip edit`,
     );
   }
-  const staleNames = priorNames.filter((n) => keptNames.indexOf(n) === -1);
+  const { edits, toCreate } = assignEdits_(
+    priors.filter((p) => keptNames.indexOf(p.name) === -1),
+    unmatched,
+  );
+  const edited = editExercises_(tag, edits);
+  if (edited.errors.length > 0) {
+    return { errors: edited.errors, ids: priorNames, sessionNames };
+  }
+  const trackedNames = keptNames.concat(edited.editedNames);
+  const staleNames = priorNames.filter((n) => trackedNames.indexOf(n) === -1);
   if (staleNames.length > 0) {
     const { errors, remaining } = deletePriorDataPoints_(
       tag,
@@ -458,14 +501,14 @@ function reconcileExercises_(
     // A surviving stale datapoint blocks the creates, so the row does not end up
     // holding both it and its replacement.
     if (remaining.length > 0) {
-      return { errors, ids: keptNames.concat(remaining), sessionNames };
+      return { errors, ids: trackedNames.concat(remaining), sessionNames };
     }
   }
   const { errors, ids } = createExercises_(
     tag,
     persistIds,
-    keptNames,
-    toCreate,
+    trackedNames,
+    edited.unapplied.concat(toCreate),
   );
   return { errors, ids, sessionNames };
 }
@@ -656,9 +699,8 @@ function finishRow_(tag, weightStamped, exerciseStamped) {
 //     stamps Weight Synced At on success.
 //   - Exercise phase runs whenever the caller passed exerciseReady=true (the
 //     row's Exercise Synced At is cleared). It reconciles exercise IDs with the
-//     sheet's exercises (delete + recreate, optionally aligning the interval to
-//     an overlapping foreign session) and stamps Exercise Synced At on success.
-//     The recreate is skipped when the existing datapoint already matches the
+//     sheet's exercises (see reconcileExercises_) and stamps Exercise Synced At
+//     on success. Nothing is written when the existing datapoint already matches the
 //     freshly-computed interval + notes (see exerciseUnchanged_), so a re-sync
 //     of an unchanged row keeps its resource name and costs only a GET.
 // Returns true if the pass made forward progress on the row without errors

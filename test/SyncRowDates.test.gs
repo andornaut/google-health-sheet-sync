@@ -20,7 +20,6 @@ function syncRowDatesTests_({
   t,
 }) {
   const NEW_EX = "users/me/dataTypes/exercise/dataPoints/NEW";
-  const NEW_WT = "users/me/dataTypes/weight/dataPoints/NEW";
   const JST = 9 * 3600;
   const HST = -10 * 3600;
   const MIN_MS = 60 * 1000;
@@ -89,9 +88,8 @@ function syncRowDatesTests_({
     syncOnEdit({ range: SHEET.getRange(2, COL.Date) });
   };
   const sampleRecorder = (samples) => ({
-    createWeightAt: (utcMs, offsetSeconds, lbs) => {
-      samples.push([utcMs, offsetSeconds, lbs]);
-      return NEW_WT;
+    patchWeight: (name, sampleTime, lbs) => {
+      samples.push([name, sampleTime, lbs]);
     },
   });
 
@@ -105,12 +103,19 @@ function syncRowDatesTests_({
     );
     const end = noon(14) + 60 * MIN_MS;
     eq(out.calls, [
-      `delete:${WT_A}`,
-      `delete:${EX_A}`,
-      { create: buildNotes(60 * MIN_MS, BENCH), end, start: noon(14) },
+      {
+        edit: EX_A,
+        end,
+        notes: buildNotes(60 * MIN_MS, BENCH),
+        start: noon(14),
+      },
     ]);
-    eq(samples, [[noon(14), EST, 185]], "weight sampled at noon");
-    eq(cell("Created Health IDs"), JSON.stringify([NEW_WT, NEW_EX]));
+    eq(
+      samples,
+      [[WT_A, buildSampleTimeFromUtc_(noon(14), EST), 185]],
+      "weight sampled at noon",
+    );
+    eq(cell("Created Health IDs"), JSON.stringify([WT_A, EX_A]));
     ok(cell("Exercise Synced At") !== "", "exercise stamped");
     ok(cell("Weight Synced At") !== "", "weight stamped");
     eq(cell("Weight Edited At"), "", "weight edit time unchanged");
@@ -135,8 +140,9 @@ function syncRowDatesTests_({
       () => editDate(15),
     );
     eq(out.calls[out.calls.length - 1], {
-      create: buildNotes(MAX_EXERCISE_DURATION_MS, BENCH),
+      edit: EX_A,
       end: first + MAX_EXERCISE_DURATION_MS,
+      notes: buildNotes(MAX_EXERCISE_DURATION_MS, BENCH),
       start: first,
     });
   });
@@ -153,36 +159,20 @@ function syncRowDatesTests_({
 
   // ---- failures ------------------------------------------------------------
 
-  t("a failed delete keeps the ids and leaves the moved row dirty", () => {
-    reset([row(15, synced)]);
-    const out = record(
-      Object.assign(reads(onJan15), {
-        deleteDataPointsByName: () => {
-          throw httpError(503);
-        },
-      }),
-      () => editDate(14),
-    );
-    eq(out.calls, [], "nothing created beside the old datapoints");
-    eq(cell("Created Health IDs"), JSON.stringify([WT_A, EX_A]));
-    eq(cell("Exercise Synced At"), "");
-    eq(cell("Weight Synced At"), "");
-    ok(PROPS.getProperty("pendingDirty") !== null, "retried by the next poll");
-  });
-
-  t("a failed create leaves the moved row dirty without the old ids", () => {
+  t("a failed edit keeps the ids and leaves the moved row dirty", () => {
     reset([row(15, synced)]);
     const fail = () => {
       throw httpError(503);
     };
-    record(
+    const out = record(
       Object.assign(reads(onJan15), {
-        createExerciseAt: fail,
-        createWeightAt: fail,
+        patchWeight: fail,
+        updateExerciseAt: fail,
       }),
       () => editDate(14),
     );
-    eq(cell("Created Health IDs"), "[]");
+    eq(out.calls, [], "nothing deleted or created");
+    eq(cell("Created Health IDs"), JSON.stringify([WT_A, EX_A]));
     eq(cell("Exercise Synced At"), "");
     eq(cell("Weight Synced At"), "");
     ok(PROPS.getProperty("pendingDirty") !== null, "retried by the next poll");
@@ -201,7 +191,7 @@ function syncRowDatesTests_({
     const fixed = record(reads(onJan15), () => flushPending());
     eq(
       fixed.calls.map((c) => c.start || c),
-      [`delete:${WT_A}`, "createWeight", `delete:${EX_A}`, noon(17)],
+      ["patchWeight", noon(17)],
     );
   });
 
@@ -219,7 +209,7 @@ function syncRowDatesTests_({
     eq(cell("Exercise Synced At"), "SYNC", "not marked");
     eq(cell("Created Health IDs"), JSON.stringify([WT_A, EX_A]));
     const retyped = record(reads(onJan15), () => editDate(14));
-    eq(retyped.calls.length, 4, "both datapoints replaced");
+    eq(retyped.calls.length, 2, "both datapoints moved");
   });
 
   t("a Date corrected while the row is syncing leaves it dirty", () => {

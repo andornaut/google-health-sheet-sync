@@ -284,10 +284,12 @@ const MUTATIONS = [
     find:
       "  const grams = Math.round(lbs * GRAMS_PER_LB);\n" +
       "  const payload = {\n" +
+      '    dataSource: { recordingMethod: "MANUAL" },\n' +
       "    weight: { sampleTime, weightGrams: grams },",
     replace:
       "  const grams = Math.floor(lbs * GRAMS_PER_LB);\n" +
       "  const payload = {\n" +
+      '    dataSource: { recordingMethod: "MANUAL" },\n' +
       "    weight: { sampleTime, weightGrams: grams },",
   },
   {
@@ -337,20 +339,20 @@ const MUTATIONS = [
   {
     file: "HealthApi.gs",
     name: "createExerciseAt sends its own activeDuration again",
-    find: '      exerciseType: "STRENGTH_TRAINING",\n      interval: buildIntervalFromUtc_(\n        startUtcMs,',
+    find: '      exerciseType: "STRENGTH_TRAINING",\n      interval,',
     replace:
       '      activeDuration: "1800s",\n' +
       '      exerciseType: "STRENGTH_TRAINING",\n' +
-      "      interval: buildIntervalFromUtc_(\n        startUtcMs,",
+      "      interval,",
   },
   {
     file: "HealthApi.gs",
     name: "createExerciseAt sends its own displayName again",
-    find: '      exerciseType: "STRENGTH_TRAINING",\n      interval: buildIntervalFromUtc_(',
+    find: '      exerciseType: "STRENGTH_TRAINING",\n      interval,',
     replace:
       '      displayName: "Strength Training",\n' +
       '      exerciseType: "STRENGTH_TRAINING",\n' +
-      "      interval: buildIntervalFromUtc_(",
+      "      interval,",
   },
   // ---- Timing resolution --------------------------------------------------
   {
@@ -513,10 +515,10 @@ const MUTATIONS = [
   {
     file: "SyncRow.gs",
     name: "a partially-failed exercise delete still stamps the phase synced",
-    find: "      return { errors, ids: keptNames.concat(remaining), sessionNames };",
+    find: "      return { errors, ids: trackedNames.concat(remaining), sessionNames };",
     replace:
       "      void errors;\n" +
-      "      return { errors: [], ids: keptNames.concat(remaining), sessionNames };",
+      "      return { errors: [], ids: trackedNames.concat(remaining), sessionNames };",
   },
   {
     file: "SyncRow.gs",
@@ -1355,22 +1357,54 @@ const MUTATIONS = [
   },
   {
     file: "SyncRow.gs",
-    name: "a weight recorded for another day is patched in place after the Date is corrected",
-    find: "    if (day !== null && day !== ymd(row.date)) {",
-    replace: "    if (false) {",
+    name: "a weight keeps its old day after the Date is corrected",
+    find: "day !== null && day !== ymd(row.date);",
+    replace: "false;",
   },
   {
     file: "SyncRow.gs",
-    name: "a weight whose sampleTime could not be read is deleted and recreated",
-    find: "    if (day !== null && day !== ymd(row.date)) {",
-    replace: "    if (day !== ymd(row.date)) {",
+    name: "a weight whose sampleTime could not be read is moved",
+    find: "day !== null && day !== ymd(row.date);",
+    replace: "day !== ymd(row.date);",
   },
   {
     file: "SyncRow.gs",
-    name: "a moved weight is created although its old datapoint could not be deleted",
-    find: "  return remaining.length > 0\n    ? { errors, ids: remaining }\n    : createRowWeight_(tag, persistIds, timing, bodyweight);",
+    name: "a changed exercise is deleted and recreated instead of edited",
+    find: "  const edited = editExercises_(tag, edits);",
     replace:
-      "  return errors && remaining\n    ? createRowWeight_(tag, persistIds, timing, bodyweight)\n    : null;",
+      "  const edited = { editedNames: [], errors: [], unapplied: edits.map((e) => e.target) };",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an edit the API did not apply counts as synced",
+    find: "      if (updateExerciseAt(name, target.interval, target.notes)) {",
+    replace:
+      "      if (updateExerciseAt(name, target.interval, target.notes) || true) {",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "a failed edit still stamps the phase synced",
+    find: "      return { editedNames, errors: [err], unapplied };",
+    replace: "      return { editedNames, errors: [], unapplied };",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an edit moves another entry although one has the same start",
+    find: "    assign(t, sameStart && sameStart[0]);",
+    replace: "    void sameStart;",
+  },
+  {
+    file: "HealthApi.gs",
+    name: "an edit is not read back",
+    find: "    getDataPoint(name),\n    interval.startUtcMs,",
+    replace:
+      "    { exercise: { interval: { endTime: interval.endUtcMs, startTime: interval.startUtcMs }, notes } },\n    interval.startUtcMs,",
+  },
+  {
+    file: "HealthApi.gs",
+    name: "a weight edit resets the recordingMethod",
+    find: '    dataSource: { recordingMethod: "MANUAL" },\n    weight: { sampleTime, weightGrams: grams },',
+    replace: "    weight: { sampleTime, weightGrams: grams },",
   },
   {
     file: "SyncRow.gs",

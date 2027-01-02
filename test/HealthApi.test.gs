@@ -263,8 +263,61 @@ function healthApiTests_({ EST, eq, t, thrownBy, throws, withStubs }) {
       "the me-form resource URL under the configured API base",
     );
     eq(sent.payload, {
+      dataSource: { recordingMethod: "MANUAL" },
       weight: { sampleTime, weightGrams: 84822 },
     });
+  });
+
+  // [what a read returns after the edit, whether it counts as applied]
+  [
+    ["New.", true],
+    ["Old.", false],
+  ].forEach(([notes, applied]) => {
+    t(
+      `updateExerciseAt returns ${applied} when a read shows "${notes}"`,
+      () => {
+        const start = Date.UTC(2026, 0, 15, 17, 0, 0);
+        const sent = [];
+        const interval = {
+          endTime: "2026-01-15T17:10:00Z",
+          endUtcOffset: "-18000s",
+          startTime: "2026-01-15T17:00:00Z",
+          startUtcOffset: "-18000s",
+        };
+        const result = withStubs(
+          {
+            httpJson_: (method, url, payload) => {
+              sent.push({ method, payload, url });
+              return method === "GET" ? { exercise: { interval, notes } } : {};
+            },
+          },
+          () =>
+            updateExerciseAt(
+              "users/123/dataTypes/exercise/dataPoints/E1",
+              {
+                endOffsetSeconds: EST,
+                endUtcMs: start + 10 * 60 * 1000,
+                startOffsetSeconds: EST,
+                startUtcMs: start,
+              },
+              "New.",
+            ),
+        );
+        eq(result, applied);
+        eq(sent[0], {
+          method: "PATCH",
+          payload: {
+            dataSource: { recordingMethod: "MANUAL" },
+            exercise: {
+              exerciseType: "STRENGTH_TRAINING",
+              interval,
+              notes: "New.",
+            },
+          },
+          url: "https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints/E1",
+        });
+      },
+    );
   });
 
   // The projection foreign matching and orphan attribution both consume: only

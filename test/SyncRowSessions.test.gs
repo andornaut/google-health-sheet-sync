@@ -322,14 +322,9 @@ function syncRowSessionsTests_({
           }),
         ],
       ]);
-      const created = [];
+      const edited = [];
       const r = withStubs(
         {
-          createExerciseAt: (startUtcMs, startOff, endUtcMs, endOff, notes) => {
-            created.push({ endUtcMs, notes, startUtcMs });
-            return "users/me/dataTypes/exercise/dataPoints/E9";
-          },
-          deleteDataPointsByName: () => {},
           getDataPoint: () => ({
             exercise: {
               interval: {
@@ -340,13 +335,17 @@ function syncRowSessionsTests_({
             },
           }),
           listSessionsOnDate: () => [dup],
+          updateExerciseAt: (name, interval, notes) => {
+            edited.push(notes);
+            return true;
+          },
         },
         () => syncDirtyRows(0),
       );
       eq(r.ok, 1, "row synced");
-      eq(created.length, 1, "the colliding second group is not POSTed");
+      eq(edited.length, 1, "the colliding second group is not written");
       eq(
-        created[0].notes,
+        edited[0],
         buildNotes(
           dup.endUtcMs - dup.startUtcMs,
           BENCH_PARSED.concat(PRESS_PARSED),
@@ -420,7 +419,7 @@ function syncRowSessionsTests_({
   // workout 1's session appears and the backstop re-reviews, (C) the second
   // exercise is typed while workout 2 is still running, (D) workout 2's
   // session appears, (E) a further re-review. Asserts each pass's outcome and
-  // create/delete counts, the end-state server and Created Health IDs
+  // create/edit counts, the end-state server and Created Health IDs
   // contents, and that pass E is a zero-write no-op: the churn bound the
   // idempotency machinery exists to guarantee.
   t("syncDirtyRows converges over the passes of a two-workout day", () => {
@@ -445,7 +444,7 @@ function syncRowSessionsTests_({
     // and the idempotency check see what earlier passes wrote.
     const server = {};
     let seq = 0;
-    let deletes = 0;
+    let edits = 0;
     const sessions = [];
     const stubs = {
       createExerciseAt: (startUtcMs, so, endUtcMs, eo, notes) => {
@@ -454,10 +453,7 @@ function syncRowSessionsTests_({
         return name;
       },
       deleteDataPointsByName: (names) => {
-        names.forEach((n) => {
-          delete server[n];
-          deletes++;
-        });
+        throw new Error(`unexpected delete of ${names.join(",")}`);
       },
       getDataPoint: (name) => {
         const d = server[name];
@@ -477,15 +473,20 @@ function syncRowSessionsTests_({
         };
       },
       listSessionsOnDate: () => sessions.slice(),
+      updateExerciseAt: (name, { endUtcMs, startUtcMs }, notes) => {
+        server[name] = { endUtcMs, notes, startUtcMs };
+        edits++;
+        return true;
+      },
     };
-    const pass = (label, expectCreates, expectDeletes) => {
+    const pass = (label, expectCreates, expectEdits) => {
       const c0 = seq;
-      const d0 = deletes;
+      const e0 = edits;
       const r = withStubs(stubs, () => syncDirtyRows(0));
       eq(r.ok, 1, `${label}: row ok`);
       eq(r.errors, 0, `${label}: no errors`);
       eq(seq - c0, expectCreates, `${label}: creates`);
-      eq(deletes - d0, expectDeletes, `${label}: deletes`);
+      eq(edits - e0, expectEdits, `${label}: edits`);
     };
     const set = (col, v) => SHEET.getRange(2, col).setValue(v);
     const reDirty = () => set(TWO_COL["Exercise Synced At"], "");
@@ -508,7 +509,7 @@ function syncRowSessionsTests_({
     // B: workout 1's session lands; backstop re-review aligns to it.
     sessions.push(LW1);
     reDirty();
-    pass("B align to workout 1", 1, 1);
+    pass("B align to workout 1", 0, 1);
 
     // C: second exercise typed while workout 2 runs, its session not yet in
     // Health. The typing moment sits within FOREIGN_MATCH_BUFFER_MS of
@@ -529,13 +530,13 @@ function syncRowSessionsTests_({
       }),
     );
     reDirty();
-    pass("C second exercise, session pending", 1, 1);
+    pass("C second exercise, session pending", 0, 1);
 
     // D: workout 2's session lands: the combined interim datapoint is
     // replaced by the final pair, one per workout.
     sessions.push(LW2);
     reDirty();
-    pass("D split across both workouts", 2, 1);
+    pass("D split across both workouts", 1, 1);
 
     // E: steady state: a further re-review writes nothing.
     reDirty();
@@ -641,17 +642,15 @@ function syncRowSessionsTests_({
       () => syncDirtyRows(0),
     );
   };
-  const pressCreate = {
-    create: buildNotes(10 * 60 * 1000, PRESS_PARSED),
+  const pressEdit = {
+    edit: EX_B,
     end: Date.UTC(2026, 0, 15, 20, 40, 0),
+    notes: buildNotes(10 * 60 * 1000, PRESS_PARSED),
     start: Date.UTC(2026, 0, 15, 20, 30, 0),
   };
 
   t("a late correction keeps the unattributed exercise's own interval", () => {
-    eq(lateCorrection(W1_LONE_ENTRY, []).calls, [
-      `delete:${EX_B}`,
-      pressCreate,
-    ]);
+    eq(lateCorrection(W1_LONE_ENTRY, []).calls, [pressEdit]);
   });
 
   t("a late correction leaves an entry that an activity pushed back", () => {
@@ -667,19 +666,18 @@ function syncRowSessionsTests_({
       endUtcMs: walk.endUtcMs + 10 * 60 * 1000,
       startUtcMs: walk.endUtcMs,
     };
-    eq(lateCorrection(entry, [walk]).calls, [`delete:${EX_B}`, pressCreate]);
+    eq(lateCorrection(entry, [walk]).calls, [pressEdit]);
   });
 
   t("a datapoint on the workout's own times moves to after it", () => {
     eq(lateCorrection(W1, []).calls, [
-      `delete:${EX_A}`,
-      `delete:${EX_B}`,
       {
-        create: buildNotes(W1.endUtcMs - W1.startUtcMs, BENCH_PARSED),
+        edit: EX_A,
         end: W1_LONE_ENTRY.endUtcMs,
+        notes: buildNotes(W1.endUtcMs - W1.startUtcMs, BENCH_PARSED),
         start: W1_LONE_ENTRY.startUtcMs,
       },
-      pressCreate,
+      pressEdit,
     ]);
   });
 
@@ -715,11 +713,12 @@ function syncRowSessionsTests_({
     );
     eq(out.result.ok, 1);
     eq(
-      out.calls.filter((c) => c.create),
+      out.calls,
       [
         {
-          create: w1Notes(BENCH_PARSED.concat(PRESS_PARSED)),
+          edit: EX_A,
           end: W1_LONE_ENTRY.endUtcMs,
+          notes: w1Notes(BENCH_PARSED.concat(PRESS_PARSED)),
           start: W1_LONE_ENTRY.startUtcMs,
         },
       ],

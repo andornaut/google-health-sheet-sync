@@ -98,7 +98,7 @@ Google Health drops a datapoint that overlaps a recorded workout by a minute or 
 
 ### Correcting a date
 
-Changing the `Date` of a row that has already synced moves its data to the new day, immediately or, if the change breaks the date rules, within 5 minutes of the fix. The datapoints are deleted and created again. Exercises first typed on the new day, and a `Weight` last edited on it, get their times from those edits as usual. Anything else is recorded at noon.
+Changing the `Date` of a row that has already synced moves its data to the new day, immediately or, if the change breaks the date rules, within 5 minutes of the fix. The datapoints keep their ids. Exercises first typed on the new day, and a `Weight` last edited on it, get their times from those edits as usual. Anything else is recorded at noon.
 
 Clearing `Date` leaves the row's datapoints where they are. They move once you type a new one.
 
@@ -180,7 +180,7 @@ The **Sync** menu also exposes:
 
 - **Sync now**: sync all dirty rows immediately, waiting for the lock.
 - **Resync selected rows**: clears both `Synced At` columns on selected rows and resyncs (unchanged datapoints keep their resource name). Select the rows on the synced tab (the first one); a selection on any other tab is refused.
-- **Resync all rows**: clears both `Synced At` columns for every row and reconciles everything. Runs immediately; only changed datapoints are recreated.
+- **Resync all rows**: clears both `Synced At` columns for every row and reconciles everything. Runs immediately; only changed datapoints are written.
 - **Run setup**: append missing managed columns and rebuild triggers.
 - **Run tests**: run every test suite inside Apps Script. The suites run against in-memory fakes swapped in for `SpreadsheetApp`, `PropertiesService`, `LockService`, `ScriptApp` and `UrlFetchApp`, so they never touch the live spreadsheet, the script properties, or your Health data.
 
@@ -201,7 +201,8 @@ The Google Health API uses **restricted** OAuth scopes.
 
 ### Health API
 
-- **`exercise` PATCH applies only `interval`.** `notes` and `displayName` stay unchanged although the call succeeds, and a partial body returns `500 INTERNAL`. Changing the notes therefore means deleting and recreating the datapoint.
+- **`exercise` PATCH applies `interval` and `notes`**, so the script edits its datapoints in place. Until December 2026 it left `notes` unchanged although the call succeeded. The script therefore reads each edit back, and deletes and recreates the datapoint if the edit was not applied.
+- **A PATCH without `dataSource.recordingMethod` resets it to `UNKNOWN`**, so the script always sends it.
 - **`exercise.displayName` is set by the server**, from `exerciseType`, for every type except `OTHER`. The script sends none, and its sessions are titled "Strength training".
 - **`exercise.activeDuration` is computed from the interval**, on create and on PATCH. A value from the client is ignored, so the script sends none.
 - **Foreign datapoints cannot be modified.** DELETE returns `403 DATA_POINT_NOT_OWNED_BY_CLIENT` and PATCH returns `400`. Notes for a workout your watch recorded can only go on the script's own datapoint.
