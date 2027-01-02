@@ -37,6 +37,12 @@ const MUTATIONS = [
     replace: "  if (nums.every((n) => !Number.isFinite(n) || n < 0)) {",
   },
   {
+    file: "Parser.gs",
+    name: "an assisted mark after the entry makes it unreadable",
+    find: '  if (body.endsWith("*")) {',
+    replace: "  if (false) {",
+  },
+  {
     // Without the rejection, "135x5x" parses as the zero-set start marker.
     file: "Parser.gs",
     name: "an empty x-segment is coerced to 0 instead of rejected",

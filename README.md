@@ -40,7 +40,7 @@ One entry per line (newline, comma, or semicolon separated):
 | `135x5`            | 5 reps at 135 lb                                                  |
 | `135x5x3`          | 5 reps × 3 sets at 135 lb                                         |
 | `135x5x0`          | Start marker: 0 sets done; anchors start time, not shown in notes |
-| `*135x5x3`         | Assisted reps                                                     |
+| `*135x5x3`         | Assisted reps; `135x5x3*` means the same                          |
 | `135x5x3, 145x3x2` | Multiple entries in one cell                                      |
 
 Unspecified fields are omitted from the notes. A `Bench press` cell with `135` renders as `Bench press, 135 lbs`; `135x5` as `Bench press, 135 lbs, 5 reps`; `135x5x3` as `Bench press, 135 lbs, 3 sets of 5`.

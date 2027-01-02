@@ -20,6 +20,15 @@ function parserTests_({ eq, t }) {
       { assisted: false, reps: 5, sets: 3, weight: 135 },
     ]),
   );
+  t("assisted suffix, on every entry of a cell", () =>
+    eq(parseExerciseCell("125x10x2*, 175x8 *"), [
+      { assisted: true, reps: 10, sets: 2, weight: 125 },
+      { assisted: true, reps: 8, sets: null, weight: 175 },
+    ]),
+  );
+  t("an assisted suffix does not complete an unfinished entry", () =>
+    eq(unreadableEntries_("135x5x*, *, 135*5"), ["135x5x*", "*", "135*5"]),
+  );
   t('assisted prefix "*135x5x3"', () =>
     eq(parseExerciseCell("*135x5x3"), [
       { assisted: true, reps: 5, sets: 3, weight: 135 },

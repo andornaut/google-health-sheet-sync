@@ -48,6 +48,10 @@ function parseLine_(line) {
     assisted = true;
     body = body.slice(1).trim();
   }
+  if (body.endsWith("*")) {
+    assisted = true;
+    body = body.slice(0, -1).trim();
+  }
   const parts = body.split(/\s*x\s*/i);
   if (parts.length > 3) {
     return null;
