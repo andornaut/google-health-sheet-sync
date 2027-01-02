@@ -227,15 +227,17 @@ function unattributedPrior_(sessions, row, priors) {
     const startMs = i ? new Date(i.startTime).getTime() : NaN;
     return !sessions.some(
       (s) =>
-        startMs >= Math.floor(s.startUtcMs / 1000) * 1000 &&
-        startMs <= s.endUtcMs,
+        startMs === s.entryStartUtcMs ||
+        (startMs >= Math.floor(s.startUtcMs / 1000) * 1000 &&
+          startMs <= s.endUtcMs),
     );
   });
   const prior = outsideSessions || onRowDate[0];
   return prior ? prior.dp : null;
 }
 
-// Resolve one group's timing. A session group borrows its session's interval.
+// Resolve one group's timing. A session group gets its session's interval, which
+// exerciseTargets_ replaces with that of the session's entry.
 // The null-session group is timed from ITS OWN exercises' edit window
 // (groupEditWindow_): after the attributed exercises are split away, the
 // row-level first..last span covers the app workouts too, and would stretch
@@ -256,35 +258,52 @@ function groupTiming_(unattributedPrior, row, group) {
   );
 }
 
+// Milliseconds that two intervals share; 0 or less when they do not overlap.
+function overlapMs_(a, b) {
+  return (
+    Math.min(a.endUtcMs, b.endUtcMs) - Math.max(a.startUtcMs, b.startUtcMs)
+  );
+}
+
 // The target that a group timed at `interval` has to join, or null when it gets
-// its own datapoint. A group outside every session joins the target it overlaps
-// most; a session group joins only one with the same interval, since each
-// workout keeps its own times. Pure.
+// its own datapoint. A group outside every session joins the target whose
+// workout or entry it overlaps most; a session group joins only one with the
+// same workout interval, since each workout keeps its own entry. Pure.
 function targetToJoin_(targets, interval, isSessionGroup) {
   let best = null;
   let bestOverlapMs = 0;
   targets.forEach((t) => {
-    const startMs = Math.max(t.interval.startUtcMs, interval.startUtcMs);
-    const endMs = Math.min(t.interval.endUtcMs, interval.endUtcMs);
+    const sharedMs = Math.max(
+      overlapMs_(t.workout, interval),
+      isSessionGroup ? 0 : overlapMs_(t.interval, interval),
+    );
     const isSameInterval =
-      t.interval.startUtcMs === interval.startUtcMs &&
-      t.interval.endUtcMs === interval.endUtcMs;
-    if (
-      endMs - startMs > bestOverlapMs &&
-      (isSameInterval || !isSessionGroup)
-    ) {
+      t.workout.startUtcMs === interval.startUtcMs &&
+      t.workout.endUtcMs === interval.endUtcMs;
+    if (sharedMs > bestOverlapMs && (isSameInterval || !isSessionGroup)) {
       best = t;
-      bestOverlapMs = endMs - startMs;
+      bestOverlapMs = sharedMs;
     }
   });
   return best;
 }
 
+// The interval of the datapoint that carries a session's exercises. Pure.
+function entryInterval_(session) {
+  return {
+    endOffsetSeconds: session.endUtcOffsetSeconds,
+    endUtcMs: session.entryEndUtcMs,
+    startOffsetSeconds: session.endUtcOffsetSeconds,
+    startUtcMs: session.entryStartUtcMs,
+  };
+}
+
 // The datapoints the row's exercise groups should produce, each with its
-// interval and notes. A create that overlaps one of our datapoints can return
-// the existing one and silently discard the new body, notes included, so a
-// group that would overlap another is merged into it (see targetToJoin_).
-// Relies on partitionExercisesBySession_ putting the null-session group last.
+// interval and notes. The notes give the workout's length, not the entry's. A
+// create that overlaps one of our datapoints can return the existing one and
+// silently discard the new body, notes included, so a group that would overlap
+// another is merged into it (see targetToJoin_). Relies on
+// partitionExercisesBySession_ putting the null-session group last.
 function exerciseTargets_(sessions, priors, row, groups) {
   const unattributedPrior = unattributedPrior_(sessions, row, priors);
   const targets = [];
@@ -302,15 +321,16 @@ function exerciseTargets_(sessions, priors, row, groups) {
     }
     targets.push({
       exercises: g.exercises,
-      interval: exercise,
+      interval: isSessionGroup ? entryInterval_(g.session) : exercise,
       isForeignAligned: isSessionGroup,
       source: exerciseSource,
+      workout: exercise,
     });
   });
   return targets.map((t) => ({
     interval: t.interval,
     isForeignAligned: t.isForeignAligned,
-    notes: buildNotes(t.interval.endUtcMs - t.interval.startUtcMs, t.exercises),
+    notes: buildNotes(t.workout.endUtcMs - t.workout.startUtcMs, t.exercises),
     source: t.source,
   }));
 }

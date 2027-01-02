@@ -30,7 +30,7 @@ function foreignMatchWindows_(readyRows) {
     );
 }
 
-// List the Strength Training sessions of every civil date a window touches
+// List the exercise sessions of every civil date a window touches
 // (start and end edges, which are adjacent when a window straddles midnight).
 // Returns { listErrorByDate, listed }; a date that could not be listed has its
 // error under its ymd key.
@@ -46,7 +46,7 @@ function listSessionsForWindows_(windows) {
   const listErrorByDate = {};
   Object.keys(probeDates).forEach((key) => {
     try {
-      listStrengthOnDate(probeDates[key]).forEach((c) => listed.push(c));
+      listSessionsOnDate(probeDates[key]).forEach((c) => listed.push(c));
     } catch (err) {
       console.warn(`resolveForeignMatches_: list failed for ${key}: ${err}`);
       listErrorByDate[key] = err;
@@ -93,16 +93,47 @@ function claimSessions_(sessions, windows) {
   return sessionsByRow;
 }
 
+// Give each of a row's sessions, which are in start order, the interval of the
+// entry that carries its exercises, as `entryStartUtcMs` and `entryEndUtcMs`:
+// the first gap after the session that no activity occupies, cut to
+// WORKOUT_ENTRY_MS. `activities` are the foreign sessions of every type, since
+// an overlap with any of them hides the entry. Whole seconds, rounded inwards so
+// that an entry never overlaps its neighbours. Pure.
+function placeWorkoutEntries_(activities, sessions) {
+  const busy = activities.map((a) => ({
+    endMs: Math.ceil(a.endUtcMs / 1000) * 1000,
+    startMs: Math.floor(a.startUtcMs / 1000) * 1000,
+  }));
+  return sessions.map((session) => {
+    let startMs = session.endUtcMs;
+    busy.sort((a, b) => a.startMs - b.startMs);
+    busy.forEach((b) => {
+      if (b.endMs > startMs && b.startMs < startMs + WORKOUT_ENTRY_MIN_MS) {
+        startMs = b.endMs;
+      }
+    });
+    const next = busy.find((b) => b.startMs >= startMs && b.endMs > startMs);
+    const endMs = Math.min(
+      startMs + WORKOUT_ENTRY_MS,
+      next ? next.startMs : Infinity,
+    );
+    busy.push({ endMs, startMs });
+    return Object.assign({}, session, {
+      entryEndUtcMs: endMs,
+      entryStartUtcMs: startMs,
+    });
+  });
+}
+
 // Returns { listErrorByRow, sessionsByRow }, both keyed by rowNum and holding
 // only the rows that have one.
 //
-// sessionsByRow gives the foreign Strength Training sessions whose intervals
-// should be copied onto the row's created exercise datapoints (timing
-// alignment). The sync never skips its own create; this only supplies a more
-// accurate start/end when a manually-logged foreign session overlaps the row's
-// edit window. Time-overlap only: rows without same-date exercise edit
-// timestamps get no match and fall through to synthetic/prior timing (there is
-// no positional fallback).
+// sessionsByRow gives the foreign Strength Training sessions that the row's
+// exercises were logged during, each with the interval of the entry to create
+// for it (placeWorkoutEntries_). The sync never skips its own create; this only
+// places it when a foreign session overlaps the row's edit window. Time-overlap
+// only: rows without same-date exercise edit timestamps get no match and fall
+// through to synthetic/prior timing (there is no positional fallback).
 //
 // listErrorByRow holds a row that already borrowed a session when a date its
 // window touches could not be listed: a failed lookup is not "no session", and
@@ -150,7 +181,7 @@ function resolveForeignMatches_(allHealthIds, allMatchedSessions, readyRows) {
   splitHealthIdsByType_(allHealthIds).exercise.forEach((name) => {
     tracked[name] = true;
   });
-  const excluded = Object.assign({}, tracked);
+  const excluded = {};
   allMatchedSessions.forEach((m) => {
     if (!readyRowNums[m.rowNum]) {
       excluded[m.name] = true;
@@ -161,11 +192,12 @@ function resolveForeignMatches_(allHealthIds, allMatchedSessions, readyRows) {
   const ourClientIds = ownWebClientIds_(tracked, listed);
   const byName = {};
   listed.forEach((c) => {
-    if (excluded[c.name] || ourClientIds.has(c.googleWebClientId)) {
+    if (tracked[c.name] || ourClientIds.has(c.googleWebClientId)) {
       return;
     }
     byName[c.name] = c;
   });
+  const activities = Object.values(byName);
 
   const listErrorByRow = {};
   windows.forEach((w) => {
@@ -177,9 +209,15 @@ function resolveForeignMatches_(allHealthIds, allMatchedSessions, readyRows) {
     }
   });
   const sessionsByRow = claimSessions_(
-    Object.values(byName),
+    activities.filter((a) => isStrengthSession_(a) && !excluded[a.name]),
     windows.filter((w) => !listErrorByRow[w.rowNum]),
   );
+  Object.keys(sessionsByRow).forEach((rowNum) => {
+    sessionsByRow[rowNum] = placeWorkoutEntries_(
+      activities,
+      sessionsByRow[rowNum],
+    );
+  });
   return { listErrorByRow, sessionsByRow };
 }
 

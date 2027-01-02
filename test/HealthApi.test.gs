@@ -320,7 +320,15 @@ function healthApiTests_({ EST, eq, t, thrownBy, throws, withStubs }) {
             ],
           }),
         },
-        () => listStrengthOnDate(new Date(Date.UTC(2026, 0, 15, 17, 0, 0))),
+        () => {
+          const date = new Date(Date.UTC(2026, 0, 15, 17, 0, 0));
+          eq(
+            listSessionsOnDate(date).map((c) => c.name),
+            ["ex/early", "ex/running", "ex/late"],
+            "listSessionsOnDate keeps every type",
+          );
+          return listStrengthOnDate(date);
+        },
       );
       eq(
         out.map((c) => c.name),

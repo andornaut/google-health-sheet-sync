@@ -261,19 +261,15 @@ function buildSampleTimeFromUtc_(utcMs, offsetSeconds) {
   };
 }
 
-// Lists the Strength Training datapoints whose civil start time falls on
+// Lists the exercise sessions of every type whose civil start time falls on
 // `date`, sorted ascending by startUtcMs. Sync-created sessions are included:
 // the callers tell them apart by name and by `googleWebClientId` (see
 // webClientIdOf_ and ownWebClientIds_).
-function listStrengthOnDate(date) {
+function listSessionsOnDate(date) {
   const points = listExercisesOnDate(date);
   const out = [];
   for (const p of points) {
     if (!p || !p.name) {
-      continue;
-    }
-    const exType = p.exercise && p.exercise.exerciseType;
-    if (exType !== "STRENGTH_TRAINING") {
       continue;
     }
     const interval = p.exercise && p.exercise.interval;
@@ -288,6 +284,7 @@ function listStrengthOnDate(date) {
     out.push({
       endUtcMs: pEndMs,
       endUtcOffsetSeconds: parseOffsetSeconds_(interval.endUtcOffset),
+      exerciseType: p.exercise.exerciseType,
       googleWebClientId: webClientIdOf_(p),
       name: p.name,
       startUtcMs: pStartMs,
@@ -297,6 +294,14 @@ function listStrengthOnDate(date) {
   // Already sorted by startUtcMs because listExercisesOnDate sorts by the
   // same key (interval.startTime).
   return out;
+}
+
+function listStrengthOnDate(date) {
+  return listSessionsOnDate(date).filter(isStrengthSession_);
+}
+
+function isStrengthSession_(session) {
+  return session.exerciseType === "STRENGTH_TRAINING";
 }
 
 // Sort Health datapoint resource names into per-data-type buckets so the

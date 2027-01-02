@@ -165,7 +165,7 @@ function dateValidationTests_({
   t("backstop skips on a date validation violation", () => {
     reset([["2024-06-01", "", "135x5x3", "SYNC", "", "", "", "", "", ""]]); // year below MIN
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(cell("Exercise Synced At"), "SYNC", "row not re-dirtied");

@@ -154,7 +154,7 @@ function buildHealthFixtures_() {
           deleteDataPointsByName: (names) => {
             calls.push(`delete:${names.join(",")}`);
           },
-          listStrengthOnDate: () => [],
+          listSessionsOnDate: () => [],
           listWeightOnDate: () => [],
           patchWeight: () => {
             calls.push("patchWeight");
@@ -175,7 +175,7 @@ function buildHealthFixtures_() {
   return {
     EX_A: "users/me/dataTypes/exercise/dataPoints/A",
     EX_B: "users/me/dataTypes/exercise/dataPoints/B",
-    NO_FOREIGN: { listStrengthOnDate: () => [] },
+    NO_FOREIGN: { listSessionsOnDate: () => [] },
     WT_A: "users/me/dataTypes/weight/dataPoints/W",
     httpError,
     priorDp,

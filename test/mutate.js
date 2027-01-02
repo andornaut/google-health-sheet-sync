@@ -321,8 +321,8 @@ const MUTATIONS = [
   {
     file: "HealthApi.gs",
     name: "listStrengthOnDate no longer filters to STRENGTH_TRAINING",
-    find: '    if (exType !== "STRENGTH_TRAINING") {\n      continue;\n    }',
-    replace: "    void exType;",
+    find: "  return listSessionsOnDate(date).filter(isStrengthSession_);",
+    replace: "  return listSessionsOnDate(date);",
   },
   {
     file: "HealthApi.gs",
@@ -404,8 +404,8 @@ const MUTATIONS = [
   {
     file: "ForeignMatch.gs",
     name: "sync-created datapoints are no longer excluded as foreign candidates",
-    find: "  const excluded = Object.assign({}, tracked);",
-    replace: "  const excluded = {};",
+    find: "    if (tracked[c.name] || ourClientIds.has(c.googleWebClientId)) {",
+    replace: "    if (ourClientIds.has(c.googleWebClientId)) {",
   },
   {
     file: "ForeignMatch.gs",
@@ -1013,8 +1013,8 @@ const MUTATIONS = [
   {
     file: "ForeignMatch.gs",
     name: "an untracked datapoint from our own client is claimable as a foreign session",
-    find: "    if (excluded[c.name] || ourClientIds.has(c.googleWebClientId)) {",
-    replace: "    if (excluded[c.name]) {",
+    find: "    if (tracked[c.name] || ourClientIds.has(c.googleWebClientId)) {",
+    replace: "    if (tracked[c.name]) {",
   },
   {
     file: "SyncRow.gs",
@@ -1048,20 +1048,75 @@ const MUTATIONS = [
   {
     file: "SyncRow.gs",
     name: "an unattributed group is merged only on an identical interval",
-    find: "      (isSameInterval || !isSessionGroup)",
-    replace: "      isSameInterval",
+    find: "(isSameInterval || !isSessionGroup)",
+    replace: "isSameInterval",
   },
   {
     file: "SyncRow.gs",
     name: "two overlapping workouts are merged",
-    find: "      (isSameInterval || !isSessionGroup)",
-    replace: "      true",
+    find: "(isSameInterval || !isSessionGroup)",
+    replace: "true",
   },
   {
     file: "SyncRow.gs",
     name: "an unattributed group joins the last overlapping target",
-    find: "      bestOverlapMs = endMs - startMs;\n",
+    find: "      bestOverlapMs = sharedMs;\n",
     replace: "",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "the entry of a workout is put on the workout's own times",
+    find: "interval: isSessionGroup ? entryInterval_(g.session) : exercise,",
+    replace: "interval: exercise,",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "the notes give the entry's length instead of the workout's",
+    find: "buildNotes(t.workout.endUtcMs - t.workout.startUtcMs, t.exercises)",
+    replace:
+      "buildNotes(t.interval.endUtcMs - t.interval.startUtcMs, t.exercises)",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "an unattributed group that overlaps an entry is created beside it",
+    find: "isSessionGroup ? 0 : overlapMs_(t.interval, interval)",
+    replace: "0",
+  },
+  {
+    file: "SyncRow.gs",
+    name: "the unattributed group takes the interval of a workout's entry",
+    find: "        startMs === s.entryStartUtcMs ||\n",
+    replace: "",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "an entry may overlap the activity that follows the workout",
+    find: "next ? next.startMs : Infinity",
+    replace: "Infinity",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "an entry is squeezed into any gap",
+    find: "b.startMs < startMs + WORKOUT_ENTRY_MIN_MS",
+    replace: "b.startMs <= startMs",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "two workouts of a row get overlapping entries",
+    find: "    busy.push({ endMs, startMs });\n",
+    replace: "",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "an entry overlaps a workout's last fraction of a second",
+    find: "endMs: Math.ceil(a.endUtcMs / 1000) * 1000,",
+    replace: "endMs: Math.floor(a.endUtcMs / 1000) * 1000,",
+  },
+  {
+    file: "ForeignMatch.gs",
+    name: "a walk is matched as a workout",
+    find: "isStrengthSession_(a) && !excluded[a.name]",
+    replace: "!excluded[a.name]",
   },
   {
     file: "SyncRow.gs",

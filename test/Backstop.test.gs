@@ -405,7 +405,7 @@ function backstopTests_({
           deleteDataPointsByName: (names) => {
             deleted.push(...names);
           },
-          listStrengthOnDate: () => [],
+          listSessionsOnDate: () => [],
           listWeightOnDate: () => {
             if (listed) {
               return [];
@@ -500,9 +500,17 @@ function backstopTests_({
         deleteDataPointsByName: (names) => {
           deleted.push(...names);
         },
-        listStrengthOnDate: () => [
-          { googleWebClientId: "ours", name: liveEx },
-          { googleWebClientId: "ours", name: trackedEx },
+        listSessionsOnDate: () => [
+          {
+            exerciseType: "STRENGTH_TRAINING",
+            googleWebClientId: "ours",
+            name: liveEx,
+          },
+          {
+            exerciseType: "STRENGTH_TRAINING",
+            googleWebClientId: "ours",
+            name: trackedEx,
+          },
         ],
         listWeightOnDate: () => [
           { googleWebClientId: "ours", name: liveWt },
@@ -536,7 +544,7 @@ function backstopTests_({
         [today, "", "225x5x3", "SYNC", "", "", "", "", "", "foreign/F1"], // row 3: matched
       ]);
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(
@@ -592,7 +600,7 @@ function backstopTests_({
       eq(cell("Exercise Synced At"), "SYNC", "still stamped after the edit");
 
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(
@@ -663,7 +671,7 @@ function backstopTests_({
       );
 
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(
@@ -715,7 +723,7 @@ function backstopTests_({
       SHEET.getRange(2, COL[header]).setValue("");
     }
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(cell("Exercise Synced At"), "SYNC", "parked row not re-dirtied");
@@ -753,7 +761,7 @@ function backstopTests_({
       reset(grid);
       SHEET.getRange(1, COL.Bench).setValue(""); // header blanked
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       for (let r = 2; r <= 6; r++) {
@@ -795,7 +803,7 @@ function backstopTests_({
         "precondition: the parser rejects it",
       );
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(
@@ -829,7 +837,7 @@ function backstopTests_({
       reset(grid);
       let thrown = null;
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => {
           try {
             backstop();
@@ -875,7 +883,7 @@ function backstopTests_({
     }
     reset(grid);
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(
@@ -901,7 +909,7 @@ function backstopTests_({
         [old, "", "", "SYNC", "SYNC", JSON.stringify([exName]), "", "", "", ""],
       ]);
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(
@@ -932,7 +940,7 @@ function backstopTests_({
       ],
     ]);
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(cell("Exercise Synced At"), "SYNC", "untouched");
@@ -981,7 +989,7 @@ function backstopTests_({
       withStubs(
         {
           deleteDataPointsByName: (names) => deleted.push(names.slice()),
-          listStrengthOnDate: () => [],
+          listSessionsOnDate: () => [],
           listWeightOnDate: () => [],
         },
         () => backstop(),
@@ -1024,7 +1032,7 @@ function backstopTests_({
         ],
       ]);
       withStubs(
-        { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+        { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
         () => backstop(),
       );
       eq(cell("Exercise Synced At"), "SYNC", "not re-dirtied");
@@ -1050,7 +1058,7 @@ function backstopTests_({
       ],
     ]);
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(
@@ -1064,7 +1072,7 @@ function backstopTests_({
     reset([[new Date(), "", "135x5x3", "SYNC", "", "", "", "", "", ""]]);
     LOCK.held = true;
     withStubs(
-      { listStrengthOnDate: () => [], listWeightOnDate: () => [] },
+      { listSessionsOnDate: () => [], listWeightOnDate: () => [] },
       () => backstop(),
     );
     eq(

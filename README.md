@@ -12,7 +12,7 @@ Google Apps Script that syncs strength-training and bodyweight data from Google 
 - **Sync on edit**: editing a row syncs it immediately. A poll every 5 minutes retries whatever did not sync.
 - **Independent phases**: weight and exercise sync separately, each with its own `Synced At` stamp. Editing `Weight` re-sends only the weight, and editing an exercise re-sends only the exercises.
 - **No needless writes**: an exercise datapoint is replaced only when its interval or notes changed. Re-syncing an unchanged row only reads from the API.
-- **Session times**: taken from an overlapping workout recorded by a watch or another app, or from when you edited the row. See [Session times](#session-times).
+- **Session times**: right after an overlapping workout recorded by a watch or another app, or from when you edited the row. See [Session times](#session-times).
 - **Several workouts on one day**: each recorded workout gets its own datapoint with the exercises logged during it. See [Multiple workouts on one day](#multiple-workouts-on-one-day).
 
 > [!NOTE]
@@ -61,7 +61,7 @@ Trimmed to a few columns; Health resource names abbreviated. `Exercise Synced At
 | May 24, 2026 |             | 335x5x5  | 182.4  | 2026-05-24T18:00:00Z | 2026-05-24T17:15:00Z | [ex/010, wt/009]   | [ex/777]               |
 | Jun 3, 2026  | 175x6x6     | 295x5x5  |        | 2026-06-03T19:00:00Z | 2026-06-03T19:00:00Z | [ex/011, ex/012]   | [ex/778, ex/779]       |
 
-The May 24 row was also logged on a watch: the script still wrote its own datapoint (`ex/010`) but borrowed the watch session's start/end times and recorded the watch session (`ex/777`) in `Matched Health Session`. The watch datapoint is untouched.
+The May 24 row was also logged on a watch: the script still wrote its own datapoint (`ex/010`) but placed it right after the watch session and recorded the watch session (`ex/777`) in `Matched Health Session`. The watch datapoint is untouched.
 
 Jun 3 held two separate workouts in the app. Bench press was typed during the first and Deadlift during the second, so the row carries two datapoints (`ex/011`, `ex/012`), each aligned to its own workout (`ex/778`, `ex/779`) and carrying only that workout's exercise.
 
@@ -85,14 +85,16 @@ The first source that applies sets a session's start and end:
 
 | Source              | Applies when                                                                                                                                             | Start and end                                                                                       |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Recorded workout    | A Strength Training session from a watch or another app overlaps the row's edits, within 10 minutes, and the first exercise edit was on the row's `Date` | The recorded session's                                                                              |
+| Recorded workout    | A Strength Training session from a watch or another app overlaps the row's edits, within 10 minutes, and the first exercise edit was on the row's `Date` | The 10 minutes after the recorded session                                                           |
 | Your edits          | The first exercise edit was on the row's `Date`, and the last was within 2 hours of it or the row has no datapoint for its `Date` yet                    | First edit to last edit, at least 10 minutes and at most 2 hours. A single edit records 10 minutes. |
 | Existing datapoint  | The row already has one, recorded for its current `Date`                                                                                                 | Unchanged, so correcting an old row's exercises does not move its session                           |
 | Synthetic noon slot | Otherwise, such as for backfilled rows                                                                                                                   | 12:00 to 13:00 on the row's `Date`                                                                  |
 
 Within 2 hours of the first edit, a correction cannot be told apart from logging another set, so it also extends the end time.
 
-The script always writes its own datapoint, which carries the sets and reps, and leaves the recorded session untouched. It lists the sessions whose times it used in `Matched Health Session`. A session that reaches Health after your last edit, or is extended later, is applied at the first poll after the next `backstop` run, for rows from the last 2 days.
+The script always writes its own datapoint, which carries the sets and reps, and leaves the recorded session untouched. It lists the sessions it matched in `Matched Health Session`. A session that reaches Health after your last edit, or is extended later, is applied at the first poll after the next `backstop` run, for rows from the last 2 days.
+
+Google Health drops a datapoint that overlaps a recorded workout by a minute or more, and its sets and reps with it. The datapoint therefore gets its own card after the workout's, and the app counts it as another session. Its last line gives the length of the recorded workout. If another activity follows, the datapoint is shortened to fit, or moved to the next gap of at least 3 minutes.
 
 ### Correcting a date
 
@@ -102,11 +104,11 @@ Clearing `Date` leaves the row's datapoints where they are. They move once you t
 
 ### Multiple workouts on one day
 
-A day is one row. If you record two workouts in the Google Health app and log exercises in the sheet during each, the script writes one datapoint per workout, with that workout's times and exercises.
+A day is one row. If you record two workouts in the Google Health app and log exercises in the sheet during each, the script writes one datapoint per workout, after that workout and with its exercises.
 
 - An exercise belongs to the workout during which you **first** typed it, within 10 minutes, so correcting a typo during the next workout does not move it. `Exercise Edit Times` holds these timestamps.
 - An exercise without its own timestamp uses the row's first and last exercise edits.
-- Exercises outside every workout share one extra datapoint, timed from their own edits by the rules above. If that would overlap a recorded workout, they are added to the workout's datapoint instead, because the API can discard a create that overlaps an existing datapoint.
+- Exercises outside every workout share one extra datapoint, timed from their own edits by the rules above. If that would overlap a recorded workout or its datapoint, they are added to that datapoint instead, because the API can discard a create that overlaps an existing datapoint.
 - Workouts with the same interval share one datapoint, for the same reason.
 - A workout appears in Health only once you stop it, so the last workout of the day is split off after the next `backstop` run.
 
@@ -215,6 +217,8 @@ Edit [Config.gs](src/Config.gs) to customize:
 | `SYNTHETIC_START_HOUR` / `SYNTHETIC_DURATION_HOURS`     | 12 / 1       | Start hour and length of the synthetic exercise session                                                                                             |
 | `MIN_EXERCISE_DURATION_MS` / `MAX_EXERCISE_DURATION_MS` | 10 min / 2 h | Bounds of a session timed from your edits. The minimum is also the length for a single edit. An edit later than the maximum counts as a correction. |
 | `FOREIGN_MATCH_BUFFER_MS`                               | 10 min       | Slack when matching a row, or one exercise, to a recorded workout                                                                                   |
+| `WORKOUT_ENTRY_MS`                                      | 10 min       | Length of the datapoint placed after a recorded workout                                                                                             |
+| `WORKOUT_ENTRY_MIN_MS`                                  | 3 min        | Shortest gap between activities that it may be cut down to                                                                                          |
 | `POLL_INTERVAL_MIN`                                     | 5            | Minutes between `flushPending` runs. Apps Script accepts 1, 5, 10, 15 or 30.                                                                        |
 | `BACKSTOP_INTERVAL_HOURS`                               | 4            | Hours between `backstop` runs                                                                                                                       |
 | `BACKSTOP_LOOKBACK_DAYS`                                | 2            | Days, counting today, whose exercise rows the `backstop` compares with recorded workouts again                                                      |

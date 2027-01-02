@@ -3,10 +3,10 @@ function runForeignMatchTests() {
 }
 
 function foreignMatchTests_({ EST, eq, t, withStubs }) {
-  // resolveForeignMatches_ tests. listStrengthOnDate is stubbed per-test so
+  // resolveForeignMatches_ tests. listSessionsOnDate is stubbed per-test so
   // we control the foreign candidate list without hitting the API.
   const withStubbedList = (stub, fn) =>
-    withStubs({ listStrengthOnDate: stub }, fn);
+    withStubs({ listSessionsOnDate: stub }, fn);
 
   // 2026-01-15 12:00 UTC = 2026-01-15 07:00 EST, civil date 2026-01-15.
   const FOREIGN_DATE = new Date(Date.UTC(2026, 0, 15, 12, 0, 0));
@@ -31,9 +31,94 @@ function foreignMatchTests_({ EST, eq, t, withStubs }) {
   const fCand_ = (name, startUtcMs, endUtcMs) => ({
     endUtcMs,
     endUtcOffsetSeconds: EST,
+    exerciseType: "STRENGTH_TRAINING",
     name,
     startUtcMs,
     startUtcOffsetSeconds: EST,
+  });
+
+  const MIN = 60 * 1000;
+  // [workout end, other activities, entry], in minutes.
+  [
+    [60, [], [60, 70], "nothing follows"],
+    [60, [[65, 90]], [60, 65], "the next activity cuts the entry short"],
+    [60, [[63, 90]], [60, 63], "a 3 minute gap is enough"],
+    [60, [[62, 90]], [90, 100], "a shorter gap is skipped"],
+    [
+      60,
+      [
+        [50, 75],
+        [76, 80],
+      ],
+      [80, 90],
+      "every activity is avoided",
+    ],
+    [60, [[20, 40]], [60, 70], "an earlier activity is ignored"],
+  ].forEach(([end, others, entry, why]) => {
+    t(`placeWorkoutEntries_: ${why}`, () => {
+      const workout = fCand_("foreign/W", 0, end * MIN);
+      const activities = [workout].concat(
+        others.map(([from, to], i) =>
+          fCand_(`foreign/${i}`, from * MIN, to * MIN),
+        ),
+      );
+      const [placed] = placeWorkoutEntries_(activities, [workout]);
+      eq(
+        [placed.entryStartUtcMs / MIN, placed.entryEndUtcMs / MIN],
+        entry,
+        why,
+      );
+    });
+  });
+
+  t("placeWorkoutEntries_ keeps the entries of one row apart", () => {
+    const a = fCand_("foreign/a", 0, 60 * MIN);
+    const b = fCand_("foreign/b", 61 * MIN, 90 * MIN);
+    eq(
+      placeWorkoutEntries_([a, b], [a, b]).map((s) => [
+        s.entryStartUtcMs / MIN,
+        s.entryEndUtcMs / MIN,
+      ]),
+      [
+        [90, 100],
+        [100, 110],
+      ],
+    );
+  });
+
+  t("resolveForeignMatches_ places the entry clear of other activities", () => {
+    const start = Date.UTC(2026, 0, 15, 15, 0, 0);
+    const row = fRow_({
+      exerciseFirstEditedAt: new Date(start + 5 * MIN),
+      exercisesLastEditedAt: new Date(start + 58 * MIN),
+      rowNum: 10,
+    });
+    const workout = fCand_("foreign/W", start, start + 60 * MIN);
+    const walk = Object.assign(
+      fCand_("foreign/walk", start + 61 * MIN, start + 80 * MIN),
+      { exerciseType: "WALKING" },
+    );
+    const other = fCand_("foreign/X", start + 81 * MIN, start + 85 * MIN);
+    withStubbedList(
+      () => [workout, walk, other],
+      () => {
+        const { sessionsByRow } = resolveForeignMatches_(
+          [],
+          [{ name: other.name, rowNum: 11 }],
+          [row],
+        );
+        eq(
+          sessionsByRow[10].map((s) => s.name),
+          [workout.name],
+          "only the strength session is matched",
+        );
+        eq(
+          sessionsByRow[10][0].entryStartUtcMs,
+          other.endUtcMs,
+          "clear of the walk and of a session another row matched",
+        );
+      },
+    );
   });
 
   t(

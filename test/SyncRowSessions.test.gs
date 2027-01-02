@@ -35,7 +35,7 @@ function syncRowSessionsTests_({
   const JAN15_530PM_EST = new Date(Date.UTC(2026, 0, 15, 22, 30, 0));
 
   t(
-    "syncDirtyRows borrows a matched foreign interval and records the session",
+    "syncDirtyRows places the entry after a matched workout and records the session",
     () => {
       reset([
         [
@@ -54,6 +54,7 @@ function syncRowSessionsTests_({
       const cand = {
         endUtcMs: Date.UTC(2026, 0, 15, 23, 20, 0),
         endUtcOffsetSeconds: -5 * 3600,
+        exerciseType: "STRENGTH_TRAINING",
         name: "foreign/A",
         startUtcMs: Date.UTC(2026, 0, 15, 22, 5, 0),
         startUtcOffsetSeconds: -5 * 3600,
@@ -65,18 +66,18 @@ function syncRowSessionsTests_({
             created = { endOff, endUtcMs, notes, startOff, startUtcMs };
             return "users/me/dataTypes/exercise/dataPoints/E1";
           },
-          listStrengthOnDate: () => [cand],
+          listSessionsOnDate: () => [cand],
         },
         () => syncDirtyRows(0),
       );
       eq(r.ok, 1, "row synced");
       eq(
         created.startUtcMs,
-        cand.startUtcMs,
-        "foreign start borrowed verbatim, not the edit time",
+        cand.endUtcMs,
+        "starts when the workout ends, so that Health does not drop it",
       );
-      eq(created.endUtcMs, cand.endUtcMs, "foreign end borrowed verbatim");
-      eq(created.startOff, cand.startUtcOffsetSeconds);
+      eq(created.endUtcMs, cand.endUtcMs + 10 * 60 * 1000, "10 minutes long");
+      eq(created.startOff, cand.endUtcOffsetSeconds);
       eq(created.endOff, cand.endUtcOffsetSeconds);
       eq(
         created.notes,
@@ -86,7 +87,7 @@ function syncRowSessionsTests_({
             name: "Bench",
           },
         ]),
-        "the session length in the notes follows the borrowed interval",
+        "the notes give the workout's length, not the entry's",
       );
       eq(
         cell("Matched Health Session"),
@@ -122,6 +123,7 @@ function syncRowSessionsTests_({
   const W1 = {
     endUtcMs: Date.UTC(2026, 0, 15, 18, 54, 0),
     endUtcOffsetSeconds: -5 * 3600,
+    exerciseType: "STRENGTH_TRAINING",
     name: "foreign/W1",
     startUtcMs: Date.UTC(2026, 0, 15, 18, 2, 0),
     startUtcOffsetSeconds: -5 * 3600,
@@ -129,9 +131,22 @@ function syncRowSessionsTests_({
   const W2 = {
     endUtcMs: Date.UTC(2026, 0, 15, 19, 23, 0),
     endUtcOffsetSeconds: -5 * 3600,
+    exerciseType: "STRENGTH_TRAINING",
     name: "foreign/W2",
     startUtcMs: Date.UTC(2026, 0, 15, 18, 58, 0),
     startUtcOffsetSeconds: -5 * 3600,
+  };
+  // Where the entry of each goes when both are listed: W1's ends where W2
+  // starts.
+  const W1_ENTRY = { endUtcMs: W2.startUtcMs, startUtcMs: W1.endUtcMs };
+  const W2_ENTRY = {
+    endUtcMs: Date.UTC(2026, 0, 15, 19, 33, 0),
+    startUtcMs: W2.endUtcMs,
+  };
+  // W1's entry when W2 is not listed.
+  const W1_LONE_ENTRY = {
+    endUtcMs: Date.UTC(2026, 0, 15, 19, 4, 0),
+    startUtcMs: W1.endUtcMs,
   };
   const BENCH_PARSED = [
     {
@@ -175,7 +190,7 @@ function syncRowSessionsTests_({
             created.push({ endUtcMs, notes, startUtcMs });
             return `users/me/dataTypes/exercise/dataPoints/E${created.length}`;
           },
-          listStrengthOnDate: () => [W2, W1],
+          listSessionsOnDate: () => [W2, W1],
         },
         () => syncDirtyRows(0),
       );
@@ -184,20 +199,20 @@ function syncRowSessionsTests_({
       eq(
         created[0],
         {
-          endUtcMs: W1.endUtcMs,
+          endUtcMs: W1_ENTRY.endUtcMs,
           notes: buildNotes(W1.endUtcMs - W1.startUtcMs, BENCH_PARSED),
-          startUtcMs: W1.startUtcMs,
+          startUtcMs: W1_ENTRY.startUtcMs,
         },
-        "workout 1 gets its interval and only the exercise logged during it",
+        "workout 1 gets its own entry and only the exercise logged during it",
       );
       eq(
         created[1],
         {
-          endUtcMs: W2.endUtcMs,
+          endUtcMs: W2_ENTRY.endUtcMs,
           notes: buildNotes(W2.endUtcMs - W2.startUtcMs, PRESS_PARSED),
-          startUtcMs: W2.startUtcMs,
+          startUtcMs: W2_ENTRY.startUtcMs,
         },
-        "workout 2 gets its own interval and its own exercise",
+        "workout 2 gets its own entry and its own exercise",
       );
       eq(
         SHEET.getRange(2, TWO_COL["Matched Health Session"]).getValue(),
@@ -220,15 +235,12 @@ function syncRowSessionsTests_({
   t("syncDirtyRows re-syncs a two-workout row without touching Health", () => {
     const e1 = "users/me/dataTypes/exercise/dataPoints/E1";
     const e2 = "users/me/dataTypes/exercise/dataPoints/E2";
-    const priorFor = (session, parsed) => ({
-      exercise: {
-        interval: {
-          endTime: new Date(session.endUtcMs).toISOString(),
-          startTime: new Date(session.startUtcMs).toISOString(),
-        },
-        notes: buildNotes(session.endUtcMs - session.startUtcMs, parsed),
-      },
-    });
+    const priorFor = (session, entry, parsed) =>
+      priorDp(
+        entry.startUtcMs,
+        entry.endUtcMs,
+        buildNotes(session.endUtcMs - session.startUtcMs, parsed),
+      );
     resetGrid([
       TWO_WORKOUT_HEADERS,
       twoWorkoutRow(
@@ -247,8 +259,10 @@ function syncRowSessionsTests_({
           calls.push(`delete:${names.join(",")}`);
         },
         getDataPoint: (name) =>
-          name === e1 ? priorFor(W1, BENCH_PARSED) : priorFor(W2, PRESS_PARSED),
-        listStrengthOnDate: () => [W1, W2],
+          name === e1
+            ? priorFor(W1, W1_ENTRY, BENCH_PARSED)
+            : priorFor(W2, W2_ENTRY, PRESS_PARSED),
+        listSessionsOnDate: () => [W1, W2],
       },
       () => syncDirtyRows(0),
     );
@@ -275,6 +289,7 @@ function syncRowSessionsTests_({
       const dup = {
         endUtcMs: Date.UTC(2026, 0, 15, 18, 30, 0),
         endUtcOffsetSeconds: -5 * 3600,
+        exerciseType: "STRENGTH_TRAINING",
         name: "foreign/DUP",
         startUtcMs: Date.UTC(2026, 0, 15, 18, 0, 0),
         startUtcOffsetSeconds: -5 * 3600,
@@ -324,7 +339,7 @@ function syncRowSessionsTests_({
               notes: "stale notes from the pre-split sync",
             },
           }),
-          listStrengthOnDate: () => [dup],
+          listSessionsOnDate: () => [dup],
         },
         () => syncDirtyRows(0),
       );
@@ -382,7 +397,7 @@ function syncRowSessionsTests_({
           created.push({ endUtcMs, notes, startUtcMs });
           return `users/me/dataTypes/exercise/dataPoints/E${created.length}`;
         },
-        listStrengthOnDate: () => [W2, W1],
+        listSessionsOnDate: () => [W2, W1],
       },
       () => syncDirtyRows(0),
     );
@@ -410,8 +425,8 @@ function syncRowSessionsTests_({
   // idempotency machinery exists to guarantee.
   t("syncDirtyRows converges over the passes of a two-workout day", () => {
     // W1/W2 with sub-second fractions added: the fractions are the only
-    // intended difference, probing the resolver's whole-second floor, so the
-    // floored intervals equal W1/W2 exactly.
+    // intended difference, probing that entries are on whole seconds and start
+    // after the fraction, so that they do not overlap the workout.
     const LW1 = Object.assign({}, W1, {
       endUtcMs: W1.endUtcMs + 250,
       name: "foreign/LW1",
@@ -461,7 +476,7 @@ function syncRowSessionsTests_({
           },
         };
       },
-      listStrengthOnDate: () => sessions.slice(),
+      listSessionsOnDate: () => sessions.slice(),
     };
     const pass = (label, expectCreates, expectDeletes) => {
       const c0 = seq;
@@ -535,10 +550,10 @@ function syncRowSessionsTests_({
     );
     eq(finalNames.length, 2, "exactly one datapoint per workout survives");
     const byStart = finalNames.map((n) => server[n]);
-    eq(byStart[0].startUtcMs, W1.startUtcMs, "workout 1 start (floored)");
-    eq(byStart[0].endUtcMs, W1.endUtcMs, "workout 1 end (floored)");
-    eq(byStart[1].startUtcMs, W2.startUtcMs, "workout 2 start (floored)");
-    eq(byStart[1].endUtcMs, W2.endUtcMs, "workout 2 end (floored)");
+    eq(byStart[0].startUtcMs, W1.endUtcMs + 1000, "workout 1 entry start");
+    eq(byStart[0].endUtcMs, W2.startUtcMs, "workout 1 entry end (floored)");
+    eq(byStart[1].startUtcMs, W2.endUtcMs + 1000, "workout 2 entry start");
+    eq(byStart[1].endUtcMs, W2.endUtcMs + 601000, "workout 2 entry end");
     ok(
       byStart[0].notes.indexOf("Bench") === 0 &&
         byStart[0].notes.indexOf("Press") === -1,
@@ -593,7 +608,7 @@ function syncRowSessionsTests_({
   // Press belongs to no session and has its own datapoint (B). Correcting it
   // hours later sends its group to 'prior' timing, where taking the session's
   // datapoint (A) would drop B's exercise from Health.
-  t("a late correction keeps the unattributed exercise's own interval", () => {
+  const lateCorrection = (workoutDatapoint, activities) => {
     const bStart = Date.UTC(2026, 0, 15, 20, 30, 0);
     const bEnd = Date.UTC(2026, 0, 15, 20, 40, 0);
     const row = twoWorkoutRow(
@@ -611,27 +626,60 @@ function syncRowSessionsTests_({
       },
     });
     resetGrid([TWO_WORKOUT_HEADERS, row]);
-    const out = record(
+    return record(
       {
         getDataPoint: (name) =>
           name === EX_A
             ? priorDp(
-                W1.startUtcMs,
-                W1.endUtcMs,
+                workoutDatapoint.startUtcMs,
+                workoutDatapoint.endUtcMs,
                 buildNotes(W1.endUtcMs - W1.startUtcMs, BENCH_PARSED),
               )
             : priorDp(bStart, bEnd, "before the correction"),
-        listStrengthOnDate: () => [W1],
+        listSessionsOnDate: () => [W1].concat(activities),
       },
       () => syncDirtyRows(0),
     );
-    eq(out.calls, [
+  };
+  const pressCreate = {
+    create: buildNotes(10 * 60 * 1000, PRESS_PARSED),
+    end: Date.UTC(2026, 0, 15, 20, 40, 0),
+    start: Date.UTC(2026, 0, 15, 20, 30, 0),
+  };
+
+  t("a late correction keeps the unattributed exercise's own interval", () => {
+    eq(lateCorrection(W1_LONE_ENTRY, []).calls, [
+      `delete:${EX_B}`,
+      pressCreate,
+    ]);
+  });
+
+  t("a late correction leaves an entry that an activity pushed back", () => {
+    const walk = {
+      endUtcMs: W1.endUtcMs + 20 * 60 * 1000,
+      endUtcOffsetSeconds: -5 * 3600,
+      exerciseType: "WALKING",
+      name: "foreign/walk",
+      startUtcMs: W1.endUtcMs + 60 * 1000,
+      startUtcOffsetSeconds: -5 * 3600,
+    };
+    const entry = {
+      endUtcMs: walk.endUtcMs + 10 * 60 * 1000,
+      startUtcMs: walk.endUtcMs,
+    };
+    eq(lateCorrection(entry, [walk]).calls, [`delete:${EX_B}`, pressCreate]);
+  });
+
+  t("a datapoint on the workout's own times moves to after it", () => {
+    eq(lateCorrection(W1, []).calls, [
+      `delete:${EX_A}`,
       `delete:${EX_B}`,
       {
-        create: buildNotes(bEnd - bStart, PRESS_PARSED),
-        end: bEnd,
-        start: bStart,
+        create: buildNotes(W1.endUtcMs - W1.startUtcMs, BENCH_PARSED),
+        end: W1_LONE_ENTRY.endUtcMs,
+        start: W1_LONE_ENTRY.startUtcMs,
       },
+      pressCreate,
     ]);
   });
 
@@ -661,7 +709,7 @@ function syncRowSessionsTests_({
       {
         getDataPoint: () =>
           priorDp(W1.startUtcMs, W1.endUtcMs, w1Notes(BENCH_PARSED)),
-        listStrengthOnDate: () => [W1],
+        listSessionsOnDate: () => [W1],
       },
       () => syncDirtyRows(0),
     );
@@ -671,11 +719,11 @@ function syncRowSessionsTests_({
       [
         {
           create: w1Notes(BENCH_PARSED.concat(PRESS_PARSED)),
-          end: W1.endUtcMs,
-          start: W1.startUtcMs,
+          end: W1_LONE_ENTRY.endUtcMs,
+          start: W1_LONE_ENTRY.startUtcMs,
         },
       ],
-      "one datapoint, on the workout's times, with both exercises",
+      "one datapoint, after the workout, with both exercises",
     );
     eq(
       JSON.parse(SHEET.getRange(2, TWO_COL["Created Health IDs"]).getValue())
@@ -697,7 +745,7 @@ function syncRowSessionsTests_({
           created.push(notes);
           return `users/me/dataTypes/exercise/dataPoints/E${created.length}`;
         },
-        listStrengthOnDate: () => [W1],
+        listSessionsOnDate: () => [W1],
       },
       () => syncDirtyRows(0),
     );
@@ -708,10 +756,11 @@ function syncRowSessionsTests_({
   });
 
   t("targetToJoin_ picks the largest overlap for an unattributed group", () => {
-    const target = (startUtcMs, endUtcMs) => ({
-      interval: { endUtcMs, startUtcMs },
+    const target = (startUtcMs, endUtcMs, entryStartUtcMs, entryEndUtcMs) => ({
+      interval: { endUtcMs: entryEndUtcMs, startUtcMs: entryStartUtcMs },
+      workout: { endUtcMs, startUtcMs },
     });
-    const targets = [target(0, 100), target(110, 200)];
+    const targets = [target(0, 100, 300, 310), target(110, 200, 310, 320)];
     const join = (startUtcMs, endUtcMs, isSessionGroup) =>
       targets.indexOf(
         targetToJoin_(targets, { endUtcMs, startUtcMs }, isSessionGroup),
@@ -721,6 +770,8 @@ function syncRowSessionsTests_({
     eq(join(100, 110, false), -1, "touching is not overlapping");
     eq(join(90, 150, true), -1, "overlapping workouts stay separate");
     eq(join(110, 200, true), 1, "the same interval cannot hold two");
+    eq(join(305, 308, false), 0, "overlapping an entry would discard one");
+    eq(join(305, 308, true), -1, "a workout during an entry stays separate");
   });
 
   t("a create that returns a tracked datapoint fails the row", () => {
@@ -728,7 +779,7 @@ function syncRowSessionsTests_({
     const out = record(
       {
         createExerciseAt: () => EX_A,
-        listStrengthOnDate: () => [W1, W2],
+        listSessionsOnDate: () => [W1, W2],
       },
       () => syncDirtyRows(0),
     );
@@ -767,7 +818,7 @@ function syncRowSessionsTests_({
     const out = record(
       {
         getDataPoint: () => priorDp(W1.startUtcMs, W1.endUtcMs, "old"),
-        listStrengthOnDate: () => {
+        listSessionsOnDate: () => {
           throw httpError(503);
         },
       },
@@ -787,7 +838,7 @@ function syncRowSessionsTests_({
     reset([row]);
     const out = record(
       {
-        listStrengthOnDate: () => {
+        listSessionsOnDate: () => {
           throw httpError(503);
         },
       },
@@ -801,7 +852,7 @@ function syncRowSessionsTests_({
     reset([alignedRow()]);
     const out = record(
       {
-        listStrengthOnDate: () => {
+        listSessionsOnDate: () => {
           throw httpError(403);
         },
       },
@@ -817,7 +868,7 @@ function syncRowSessionsTests_({
         getDataPoint: () => {
           throw httpError(503);
         },
-        listStrengthOnDate: () => [W1],
+        listSessionsOnDate: () => [W1],
       },
       () => syncDirtyRows(0),
     );
@@ -835,7 +886,7 @@ function syncRowSessionsTests_({
         getDataPoint: () => {
           throw httpError(404);
         },
-        listStrengthOnDate: () => [W1],
+        listSessionsOnDate: () => [W1],
       },
       () => syncDirtyRows(0),
     );

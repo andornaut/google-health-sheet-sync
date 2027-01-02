@@ -125,29 +125,27 @@ const STALE_RECONCILE_MAX_ROWS = 10;
 //
 // The sync NEVER skips creating its own exercise datapoint: every
 // exercise-dirty row writes its own session so the sheet's sets/reps notes
-// always reach Health. On a cross-source overlap day the Google Health app
-// SHADOWS our session in the card UI: the device's card wins and ours (the
-// one carrying the reps/sets) is hidden, and the two are NOT content-merged.
-// Writing our datapoint is still worthwhile: the in-app AI assistant reads the
-// notes of BOTH overlapping sessions and folds our sets/reps into its summary,
-// so our data still reaches the user even when our card itself is shadowed.
-// We accept the hidden card rather than offsetting our session to sit beside
-// the foreign one, which would unshadow the card at the cost of a start time
-// that no longer matches the real workout.
+// always reach Health. Health drops our datapoint, notes included, from its
+// reconciled data when it overlaps a device's session by a minute or more, and
+// the app shows only reconciled data. The entry for a recorded workout is
+// therefore placed right after it (see placeWorkoutEntries_).
 //
 // When a row's edit window overlaps foreign STRENGTH_TRAINING sessions (e.g.
-// ones started and stopped on a watch), the datapoints we create copy their
-// start/end times: a manual start/stop is more accurate than the edit-derived
-// window. The window is [firstEdit - buffer, lastEdit + buffer], with the edit
+// ones started and stopped on a watch), the datapoints we create are placed by
+// them: a manual start/stop is more accurate than the edit-derived window. The
+// window is [firstEdit - buffer, lastEdit + buffer], with the edit
 // span capped at MAX_EXERCISE_DURATION_MS. The row claims EVERY overlapping
 // session, and partitionExercisesBySession_ splits the row's exercises across
 // them, allowing the same buffer between a session and an exercise's first
 // edit. See resolveForeignMatches_.
 //
-// Caveat: two overlapping STRENGTH_TRAINING datapoints (ours + the device's)
-// may both feed daily aggregates (:dailyRollUp, active minutes) even though
-// they display as one card.
+// Caveat: the app counts our entry as a strength session of its own.
 const FOREIGN_MATCH_BUFFER_MS = 10 * 60 * 1000;
+
+// Length of the entry placed after a recorded workout, and the shortest gap
+// between activities that it may be cut down to.
+const WORKOUT_ENTRY_MS = 10 * 60 * 1000;
+const WORKOUT_ENTRY_MIN_MS = 3 * 60 * 1000;
 
 const HEALTH_OAUTH_CLIENT_ID_KEY = "HEALTH_OAUTH_CLIENT_ID";
 const HEALTH_OAUTH_CLIENT_SECRET_KEY = "HEALTH_OAUTH_CLIENT_SECRET";
